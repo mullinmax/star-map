@@ -17,6 +17,26 @@ export function formatDistance(pc) {
   return `${(pc / 1e9).toPrecision(3)} Gpc`;
 }
 
+const SCALE_UNITS = [
+  ['km', 1 / 3.0856775814913673e13],
+  ['AU', PC_PER_AU],
+  ['ly', 1 / LY_PER_PC],
+  ['kpc', 1e3],
+  ['Mpc', 1e6],
+  ['Gpc', 1e9],
+];
+
+// Pick a round length (1, 2 or 5 x 10^n in a sensible unit) close to `targetPc`.
+export function niceLength(targetPc) {
+  let unit = SCALE_UNITS[0];
+  for (const u of SCALE_UNITS) if (targetPc >= u[1] * 0.5) unit = u;
+  const v = targetPc / unit[1];
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const m = v / p;
+  const nice = (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
+  return { pc: nice * unit[1], label: `${Number(nice.toPrecision(3)).toLocaleString()} ${unit[0]}` };
+}
+
 export function formatBytes(b) {
   if (b < 1024) return `${b} B`;
   if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
@@ -71,6 +91,15 @@ export function setupUI() {
   const ui = {
     settings,
     onSearchPick: null,
+    scale(depthPc, fovDeg, refName) {
+      const pxPerRad = innerHeight / 2 / Math.tan((fovDeg * Math.PI) / 360);
+      const pcPerPx = depthPc / pxPerRad;
+      if (!Number.isFinite(pcPerPx) || pcPerPx <= 0) return;
+      const n = niceLength(pcPerPx * 140);
+      $('scale-bar').style.width = `${(n.pc / pcPerPx).toFixed(0)}px`;
+      $('scale-label').textContent = n.label;
+      $('scale-ref').textContent = `at ${refName ? refName + ', ' : ''}${formatDistance(depthPc)} away`;
+    },
     status(msg) {
       $('status').textContent = msg;
       $('status').style.display = msg ? 'block' : 'none';

@@ -128,6 +128,23 @@ async function main() {
     controls.flyTo([obj.x, obj.y, obj.z], stop, objectRadius(obj));
   }
 
+  // Home: back to the Sun, framed to show the planets.
+  async function goHome() {
+    const res = await fetch('/api/search?q=sun').then((r) => r.json()).catch(() => null);
+    const hit = res?.results.find((r) => r.source === 'solar');
+    const obj = hit && (await getObject(hit.layer, hit.node, hit.i));
+    if (obj) {
+      select(obj, false);
+      controls.flyTo([obj.x, obj.y, obj.z], 45 * PC_PER_AU, objectRadius(obj));
+    } else {
+      controls.flyTo([0, 0, 0], 45 * PC_PER_AU, 0);
+    }
+  }
+  document.getElementById('home-btn').addEventListener('click', goHome);
+  addEventListener('keydown', (e) => {
+    if (e.code === 'KeyH' && e.target.tagName !== 'INPUT') goHome();
+  });
+
   ui.onSearchPick = async (r) => {
     const obj = await getObject(r.layer, r.node, r.i);
     if (obj) select(obj, true);
@@ -246,11 +263,16 @@ async function main() {
         system: system.active ? system.object.name : null,
       });
       ui.saveView(controls);
+      if (selected) {
+        ui.scale(Math.hypot(selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]), camera.fov, selected.name);
+      } else {
+        ui.scale(controls.nearest, camera.fov, 'nearest object');
+      }
     }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  window.__starmap = { controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
+  window.__starmap = { goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
 }
 
 main();

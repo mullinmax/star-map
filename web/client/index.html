@@ -10,6 +10,11 @@
     <div id="app"></div>
     <div id="labels"></div>
     <div id="hud"></div>
+    <div id="scale" title="Length of the bar at the distance of the selected object, or the nearest object if nothing is selected">
+      <div id="scale-label"></div>
+      <div id="scale-bar"></div>
+      <div id="scale-ref"></div>
+    </div>
     <div id="status">Loading...</div>
 
     <div id="top">
@@ -18,6 +23,7 @@
     </div>
 
     <div id="buttons">
+      <button id="home-btn" title="Back to the Sun (H)">Home</button>
       <button id="settings-toggle" title="Settings">Settings</button>
       <button id="help-toggle" title="Controls">Controls</button>
     </div>
@@ -37,7 +43,7 @@
     <div id="help" class="panel">
       <p><b>Look</b> drag &middot; <b>Move</b> W A S D &middot; <b>Up/down</b> R F &middot; <b>Roll</b> Q E &middot; <b>Boost</b> Shift</p>
       <p><b>Zoom</b> scroll (toward the selected object if any) &middot; <b>Orbit</b> right drag around the selection</p>
-      <p><b>Select</b> click &middot; <b>Fly to</b> double click or search</p>
+      <p><b>Select</b> click &middot; <b>Fly to</b> double click or search &middot; <b>Home</b> H</p>
       <p>Speed adapts to the nearest object, so the same keys work from planets to superclusters.</p>
     </div>
 
