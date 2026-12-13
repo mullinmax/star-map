@@ -33,6 +33,7 @@ jobs:
         working-directory: web/client
 
   image:
+    timeout-minutes: 20
     # PRs only run the tests; images are built and published from main and tags.
     if: github.event_name != 'pull_request'
     needs: test
@@ -66,5 +67,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.component }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+          # Layer cache lives in GHCR next to the image. The GitHub Actions cache
+          # backend stalled indefinitely after connection resets on big layers.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max,ignore-error=true
