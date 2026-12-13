@@ -139,13 +139,18 @@ def main(argv=None) -> int:
     while True:
         if args.command in ("run", "fetch"):
             on_progress = progressive_builder(cfg) if args.command == "run" else None
-            fetch_all(cfg, force=args.force, on_progress=on_progress)
+            results = fetch_all(cfg, force=args.force, on_progress=on_progress)
+        else:
+            results = {}
         if args.command in ("run", "build"):
             build(cfg, force=args.force or args.command == "build")
         if cfg.schedule_hours <= 0:
             return 0
-        log.info("sleeping %.1f hours until the next run", cfg.schedule_hours)
-        time.sleep(cfg.schedule_hours * 3600)
+        # A failed source (say the archive was down) is retried within the hour, not next week.
+        failed = [k for k, v in results.items() if "error" in v]
+        wait = min(cfg.schedule_hours, 1.0) if failed else cfg.schedule_hours
+        log.info("sleeping %.1f hours until the next run%s", wait, f" (retrying {', '.join(failed)})" if failed else "")
+        time.sleep(wait * 3600)
         args.force = False
 
 
