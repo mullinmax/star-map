@@ -1,0 +1,44 @@
+:root { color-scheme: dark; font: 13px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #dfe6f2; }
+#app canvas { display: block; touch-action: none; }
+.panel, #hud, #top input, #results, #buttons button {
+  background: rgba(10, 14, 24, 0.72); border: 1px solid rgba(140, 170, 220, 0.18); border-radius: 8px;
+  backdrop-filter: blur(6px);
+}
+#hud { position: fixed; left: 12px; bottom: 12px; padding: 8px 10px; font-size: 12px; color: #b9c4d8; pointer-events: none; }
+#hud b { color: #fff; }
+#status { position: fixed; top: 45%; width: 100%; text-align: center; font-size: 16px; color: #9ab; pointer-events: none; }
+#top { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); width: min(460px, 80vw); }
+#top input { width: 100%; box-sizing: border-box; padding: 9px 12px; color: #fff; font-size: 14px; outline: none; }
+#results { list-style: none; margin: 4px 0 0; padding: 0; max-height: 50vh; overflow: auto; }
+#results:empty { display: none; }
+#results li { padding: 7px 12px; cursor: pointer; display: flex; gap: 6px; }
+#results li span { color: #8899aa; }
+#results li em { margin-left: auto; color: #8899aa; font-style: normal; }
+#results li:hover { background: rgba(120, 160, 255, 0.15); }
+#buttons { position: fixed; top: 12px; right: 12px; display: flex; gap: 6px; }
+#buttons button, #info button {
+  color: #dfe6f2; padding: 7px 10px; cursor: pointer; font: inherit;
+}
+.panel { position: fixed; padding: 12px 14px; display: none; }
+.panel.open { display: block; }
+#settings { top: 54px; right: 12px; width: 260px; }
+#settings label { display: block; margin-bottom: 10px; color: #b9c4d8; }
+#settings label span { float: right; color: #fff; }
+#settings input[type=range], #settings select { width: 100%; margin-top: 4px; }
+#help { top: 54px; right: 12px; width: 320px; color: #b9c4d8; }
+#help p { margin: 0 0 6px; }
+#info { right: 12px; bottom: 12px; width: 300px; max-height: 60vh; overflow: auto; }
+#info h2 { margin: 0 0 2px; font-size: 18px; color: #fff; }
+#info h3 { margin: 10px 0 4px; font-size: 13px; color: #fff; }
+#info .aliases { color: #8899aa; font-size: 11px; margin-bottom: 8px; }
+#info table { width: 100%; border-collapse: collapse; }
+#info td { padding: 2px 0; vertical-align: top; }
+#info td:first-child { color: #8899aa; padding-right: 8px; }
+#info ul { margin: 0; padding-left: 18px; }
+#info li span { color: #8899aa; }
+#info button { margin-top: 10px; width: 100%; background: rgba(90, 130, 220, 0.25); border: 1px solid rgba(140, 170, 220, 0.3); border-radius: 6px; }
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.label { position: absolute; left: 8px; top: -8px; white-space: nowrap; font-size: 12px; color: #cfe0ff; text-shadow: 0 0 3px #000; }
+.label.sel { color: #ffd88a; }
+.label.planet { color: #a8c8ff; font-size: 11px; }

@@ -1,0 +1,33 @@
+# Local deployment: the collector fills the shared volume, the web UI serves it.
+# Images are published prebuilt (without data) to GitHub Container Registry.
+services:
+  collector:
+    image: ghcr.io/mullinmax/star-map-collector:latest
+    build: ./collector
+    restart: unless-stopped
+    volumes:
+      - starmap-data:/data
+    environment:
+      # Which catalogues to collect: solar,hyg,openngc,exoplanets,gaia,glade (or "all").
+      STARMAP_SOURCES: ${STARMAP_SOURCES:-solar,hyg,openngc,exoplanets,gaia}
+      # Faintest Gaia G magnitude. 12 is ~3M stars; 21 is the full 1.8 billion (hundreds of GB).
+      STARMAP_GAIA_MAG_LIMIT: ${STARMAP_GAIA_MAG_LIMIT:-12}
+      # Rebuild weekly; sources are only refetched when older than STARMAP_REFRESH_DAYS.
+      STARMAP_SCHEDULE_HOURS: ${STARMAP_SCHEDULE_HOURS:-168}
+      STARMAP_REFRESH_DAYS: ${STARMAP_REFRESH_DAYS:-30}
+
+  web:
+    image: ghcr.io/mullinmax/star-map-web:latest
+    build: ./web
+    restart: unless-stopped
+    ports:
+      - "${STARMAP_PORT:-8080}:8080"
+    volumes:
+      - starmap-data:/data:ro
+    environment:
+      # STUN servers let browsers behind NAT find each other for peer-to-peer tile sharing.
+      STARMAP_STUN: ${STARMAP_STUN:-stun:stun.l.google.com:19302}
+      STARMAP_P2P: ${STARMAP_P2P:-1}
+
+volumes:
+  starmap-data:

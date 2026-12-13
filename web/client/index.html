@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <title>Star Map</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="labels"></div>
+    <div id="hud"></div>
+    <div id="status">Loading...</div>
+
+    <div id="top">
+      <input id="search" type="search" placeholder="Search stars, galaxies, nebulae..." autocomplete="off" spellcheck="false" />
+      <ul id="results"></ul>
+    </div>
+
+    <div id="buttons">
+      <button id="settings-toggle" title="Settings">Settings</button>
+      <button id="help-toggle" title="Controls">Controls</button>
+    </div>
+
+    <div id="settings" class="panel">
+      <label>Star magnitude limit <span id="star-limit-v"></span>
+        <input id="star-limit" type="range" min="3" max="18" step="0.1" /></label>
+      <label>Deep sky magnitude limit <span id="ext-limit-v"></span>
+        <input id="ext-limit" type="range" min="6" max="24" step="0.1" /></label>
+      <label>Exposure <span id="exposure-v"></span>
+        <input id="exposure" type="range" min="-3" max="3" step="0.05" /></label>
+      <label>Star point budget <span id="budget-v"></span>
+        <input id="budget" type="range" min="0.2" max="8" step="0.1" /></label>
+      <label>Time <select id="time-scale"></select></label>
+    </div>
+
+    <div id="help" class="panel">
+      <p><b>Look</b> drag &middot; <b>Move</b> W A S D &middot; <b>Up/down</b> R F &middot; <b>Roll</b> Q E &middot; <b>Boost</b> Shift</p>
+      <p><b>Zoom</b> scroll (toward the selected object if any) &middot; <b>Orbit</b> right drag around the selection</p>
+      <p><b>Select</b> click &middot; <b>Fly to</b> double click or search</p>
+      <p>Speed adapts to the nearest object, so the same keys work from planets to superclusters.</p>
+    </div>
+
+    <div id="info" class="panel"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
