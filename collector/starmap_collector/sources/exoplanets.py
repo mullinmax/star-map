@@ -19,6 +19,10 @@ FROM pscomppars
 """
 
 
+# The archive gains planets every week, so this small table is refreshed every STARMAP_REFRESH_DAYS.
+STATIC = False
+
+
 def fetch(cfg, staging, sess) -> dict:
     df = Tap(cfg.exoplanet_tap_url, sess).sync(QUERY)
     df = df[np.isfinite(df["sy_dist"]) & (df["sy_dist"] > 0)].copy()

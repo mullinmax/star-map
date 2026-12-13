@@ -5,6 +5,9 @@ Distances come from a curated table, then parallax, then redshift (galaxies only
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 
@@ -131,6 +134,11 @@ def parse(df: pd.DataFrame) -> pd.DataFrame:
     df["source"] = "openngc"
     df["source_id"] = df["Name"]
     return df
+
+
+def signature(cfg) -> str:
+    """Restage when the curated data in this code changes (a new collector image)."""
+    return hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("dso_distances.py").read_bytes()).hexdigest()[:16]
 
 
 def fetch(cfg, staging, sess) -> dict:

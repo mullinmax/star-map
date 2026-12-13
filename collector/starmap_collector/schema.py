@@ -100,6 +100,13 @@ class Staging:
     def exists(self) -> bool:
         return (self.dir / "_COMPLETE").exists()
 
+    def info(self) -> dict:
+        marker = self.dir / "_COMPLETE"
+        try:
+            return json.loads(marker.read_text() or "{}")
+        except (OSError, ValueError):
+            return {}
+
     def age_days(self) -> float:
         marker = self.dir / "_COMPLETE"
         if not marker.exists():
@@ -128,7 +135,8 @@ class Staging:
     def reset(self) -> None:
         if self.dir.exists():
             for p in self.dir.iterdir():
-                p.unlink()
+                if p.is_file():
+                    p.unlink()
 
     def parts(self, layer: str) -> list[Path]:
         if not self.dir.exists():

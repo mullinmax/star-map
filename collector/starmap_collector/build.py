@@ -13,6 +13,7 @@ Output layout (one directory per build, swapped in atomically via CURRENT):
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -86,6 +87,58 @@ def _with_xyz(df: pd.DataFrame) -> pd.DataFrame:
     return df[np.isfinite(df["absmag"]) & np.all(np.isfinite(xyz), axis=1)]
 
 
+def _big_parts(cfg, source: str, layer: str) -> list[Path]:
+    st = Staging(cfg.staging_dir, source)
+    if source == "gaia":
+        from .sources import gaia
+
+        return gaia.staged_parts(st)
+    return st.parts(layer)
+
+
+def staging_fingerprint(cfg) -> str:
+    """Hash of everything a build reads, so an unchanged input can skip the rebuild."""
+    h = hashlib.sha256()
+    h.update(json.dumps([SCHEMA_VERSION, sorted(cfg.sources), cfg.node_capacity, cfg.shard_max_objects]).encode())
+    for src in sorted(cfg.sources):
+        d = Staging(cfg.staging_dir, src).dir
+        if not d.exists():
+            continue
+        files = _big_parts(cfg, src, "stars") if src == "gaia" else sorted(d.glob("*.parquet"))
+        for p in files:
+            st = p.stat()
+            h.update(f"{src}/{p.name}:{st.st_size}:{int(st.st_mtime)}".encode())
+    return h.hexdigest()
+
+
+def current_build(cfg) -> Path | None:
+    cur = cfg.db_dir / "CURRENT"
+    if not cur.exists():
+        return None
+    path = cfg.db_dir / cur.read_text().strip()
+    return path if (path / "index.sqlite").exists() else None
+
+
+def _current_fingerprint(cfg) -> str | None:
+    path = current_build(cfg)
+    if path is None:
+        return None
+    try:
+        con = sqlite3.connect(f"file:{path / 'index.sqlite'}?mode=ro", uri=True)
+        row = con.execute("SELECT value FROM meta WHERE key='fingerprint'").fetchone()
+        con.close()
+    except sqlite3.Error:
+        return None
+    return json.loads(row[0]) if row else None
+
+
+def build_age_hours(cfg) -> float:
+    path = current_build(cfg)
+    if path is None:
+        return float("inf")
+    return (time.time() - (cfg.db_dir / "CURRENT").stat().st_mtime) / 3600.0
+
+
 def _layer_streams(cfg, layer: str):
     """Yield deduplicated frames for a layer from all enabled, staged sources."""
     prio = STAR_PRIORITY if layer == "stars" else EXTENDED_PRIORITY
@@ -99,8 +152,9 @@ def _layer_streams(cfg, layer: str):
     if layer == "extended":
         small_frames.insert(0, _milky_way())
     small = merge_small(small_frames, layer) if small_frames else normalise(pd.DataFrame(), layer)
-    if big in cfg.sources and Staging(cfg.staging_dir, big).parts(layer):
-        parts = (pd.read_parquet(p) for p in Staging(cfg.staging_dir, big).parts(layer))
+    big_parts = _big_parts(cfg, big, layer) if big in cfg.sources else []
+    if big_parts:
+        parts = (pd.read_parquet(p) for p in big_parts)
         keep = "stream" if layer == "stars" else "small"
         yield from stream_dedup(small, parts, layer, keep=keep)
     else:
@@ -357,8 +411,16 @@ def _write_planets(cfg, index: sqlite3.Connection) -> set[str]:
     return set(df["system_id"])
 
 
-def build(cfg) -> Path:
+def build(cfg, force: bool = False) -> Path | None:
+    fingerprint = staging_fingerprint(cfg)
+    if not force and fingerprint == _current_fingerprint(cfg):
+        log.info("staged data unchanged since the live build, skipping the rebuild")
+        return current_build(cfg)
     build_id = time.strftime("build-%Y%m%dT%H%M%S", time.gmtime())
+    n = 1
+    while (cfg.db_dir / build_id).exists():  # two builds within one second
+        n += 1
+        build_id = time.strftime("build-%Y%m%dT%H%M%S", time.gmtime()) + f"-{n}"
     cfg.db_dir.mkdir(parents=True, exist_ok=True)
     tmp = cfg.db_dir / f".{build_id}.tmp"
     if tmp.exists():
@@ -402,6 +464,7 @@ def build(cfg) -> Path:
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "sources": sources,
         "names": n_names,
+        "fingerprint": fingerprint,
     }
     index.executemany("INSERT INTO meta VALUES (?,?)", [(k, json.dumps(v)) for k, v in meta.items()])
     index.commit()

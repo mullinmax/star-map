@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import pandas as pd
 
 from .. import astro
@@ -18,6 +21,11 @@ _PLANETS = [
     ("Neptune", 30.06992276, 0.00859048, 1.77004347, -55.12002969, 44.96476227, 131.78422574, 3.88, 17.1, "#4b70dd"),
     ("Pluto", 39.48211675, 0.24882730, 17.14001206, 238.92903833, 224.06891629, 110.30393684, 0.187, 0.0022, "#c8b49c"),
 ]
+
+
+def signature(cfg) -> str:
+    """Restage when the curated data in this code changes (a new collector image)."""
+    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
 
 def fetch(cfg, staging, sess) -> dict:
