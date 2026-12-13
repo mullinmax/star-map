@@ -89,6 +89,7 @@ Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
 
 | Variable | Default | Meaning |
 |---|---|---|
+| `PUID` / `PGID` | `555` | User and group that own the data. The container starts as root, chowns `/data` to them, then drops privileges. Set to your host user's ids when bind mounting a folder |
 | `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
 | `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
 | `STARMAP_GAIA_CHUNKS` | auto | Number of sky chunks (async TAP jobs) |

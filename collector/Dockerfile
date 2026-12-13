@@ -7,8 +7,10 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 COPY starmap_collector ./starmap_collector
 
-RUN useradd --uid 1000 --create-home starmap && mkdir -p /data && chown starmap /data
-USER starmap
+# Starts as root only to take ownership of /data, then drops to PUID:PGID.
+# Alternatively run it directly as any user with `user:` in compose.
+ENV PUID=555 PGID=555
+RUN mkdir -p /data
 VOLUME /data
 
 # "run" fetches stale sources then builds; set STARMAP_SCHEDULE_HOURS to keep it running.

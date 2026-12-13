@@ -8,6 +8,9 @@ services:
     volumes:
       - starmap-data:/data
     environment:
+      # Owner of the files in the data volume (match your host user for bind mounts: `id -u`, `id -g`).
+      PUID: ${PUID:-555}
+      PGID: ${PGID:-555}
       # Which catalogues to collect: solar,hyg,openngc,exoplanets,gaia,glade (or "all").
       STARMAP_SOURCES: ${STARMAP_SOURCES:-solar,hyg,openngc,exoplanets,gaia}
       # Faintest Gaia G magnitude. 12 is ~3M stars; 21 is the full 1.8 billion (hundreds of GB).
