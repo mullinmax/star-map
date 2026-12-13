@@ -54,7 +54,7 @@ def drop_privileges(data_dir) -> None:
     """
     if os.name != "posix" or os.getuid() != 0:
         return
-    uid = int(os.environ.get("PUID", "1000"))
+    uid = int(os.environ.get("PUID", "555"))
     gid = int(os.environ.get("PGID", str(uid)))
     if uid == 0:
         log.warning("PUID=0: running as root")

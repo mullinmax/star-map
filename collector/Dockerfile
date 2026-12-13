@@ -9,7 +9,7 @@ COPY starmap_collector ./starmap_collector
 
 # Starts as root only to take ownership of /data, then drops to PUID:PGID.
 # Alternatively run it directly as any user with `user:` in compose.
-ENV PUID=1000 PGID=1000
+ENV PUID=555 PGID=555
 RUN mkdir -p /data
 VOLUME /data
 
