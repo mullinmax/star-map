@@ -13,6 +13,8 @@ attribute vec3 posLo;
 uniform vec3 uCamHi;
 uniform vec3 uCamLo;
 uniform float uMagLimit;
+uniform float uLoadLimit;
+uniform float uFloor;
 uniform float uExposure;
 uniform float uPixelScale;
 uniform float uFade;
@@ -25,10 +27,13 @@ varying float vHalo;
 void main() {
   vec3 p = (position - uCamHi) + (posLo - uCamLo);
   float d = length(p);
-  float flux = fluxAt(absmag, d, uMagLimit) * uExposure * uFade;
-  flux *= smoothstep(uNearFade * 0.3, uNearFade, d);
-  if (abs(absmag - uHide.w) < 0.002 && distance(p, uHide.xyz) < 0.02) flux = 0.0;
-  if (flux < 0.015) {
+  float m = absmag + 5.0 * log10f(max(d, 1e-12) / 10.0);
+  float fade = uFade * smoothstep(uNearFade * 0.3, uNearFade, d);
+  float flux = exp2(-1.3287712 * (m - uMagLimit)) * uExposure * fade;
+  // Stars fainter than the exposure reference still show as faint dots down to the loaded depth.
+  float vis = max(flux, uFloor * fade * smoothstep(uLoadLimit + 0.75, uLoadLimit - 0.75, m));
+  if (abs(absmag - uHide.w) < 0.002 && distance(p, uHide.xyz) < 0.02) vis = 0.0;
+  if (vis < 0.015) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
     return;
@@ -36,7 +41,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
   float l = log2(1.0 + flux);
   gl_PointSize = clamp(2.2 + 2.4 * l, 2.0, 72.0);
-  vI = min(flux, 1.0);
+  vI = min(vis, 1.0);
   vHalo = clamp(l / 9.0, 0.0, 1.0);
   vColor = blackbody(teff);
 }
@@ -64,6 +69,8 @@ export function createStarMaterial(shared) {
       uCamHi: shared.uCamHi,
       uCamLo: shared.uCamLo,
       uMagLimit: shared.uStarMagLimit,
+      uLoadLimit: shared.uLoadLimit,
+      uFloor: shared.uFloor,
       uExposure: shared.uExposure,
       uPixelScale: shared.uPixelScale,
       uNearFade: shared.uNearFade,

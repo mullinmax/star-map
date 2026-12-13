@@ -40,8 +40,13 @@ extended objects) is a sparse octree:
   the magnitude limit when seen from the camera, or if the cube is large on
   screen. Anything it skips would have been invisible anyway, so the result
   looks the same as rendering everything.
-* Loading is best first under a point budget. Unused tiles are evicted least
-  recently used first.
+* Loading is best first under a point budget sized from the device's memory.
+  The loaded depth (magnitude limit) starts near naked eye and keeps growing
+  while the view is idle and the frame rate holds; it backs off if frames get
+  slow. Unused tiles are evicted least recently used first.
+* Exposure is automatic: the brightness reference is set so a few thousand
+  stars are at full brightness, and the fainter dots are dimmed as the screen
+  fills, so deep views never wash out.
 
 On the server, the octree is split into **SQLite shards**: the collector
 streams objects into spatial buckets on disk and splits any bucket that grows
@@ -123,12 +128,13 @@ of staging data. To download Gaia again from scratch, delete `staging/gaia`.
 ## Controls
 
 Drag to look, `W A S D` to move, `R F` up and down, `Q E` roll, `Shift` to boost.
-Scroll zooms (towards the selection if there is one), and movement speed follows
+Scroll moves the camera towards or away from what is in the middle of the view
+(or the selection), by an amount matched to its distance, and movement speed follows
 the zoom level, so the same keys work from a planetary system to galaxy clusters.
 Right drag orbits the selection. Click to select, double click or search to fly
 there. `Home` (or `H`) returns to the Sun. `Sky from here` uses your location to
 show the night sky from where you stand, with the ground below the horizon.
-Nothing moves on its own; pick a date in Settings to see the planets and sky at
+Nothing moves on its own; pick a date under Date to see the planets and sky at
 another time. Close to a star with known planets, its system appears with orbits.
 The URL keeps your position, so you can share a view.
 

@@ -25,19 +25,11 @@
     <div id="buttons">
       <button id="home-btn" title="Back to the Sun (H)">Home</button>
       <button id="sky-btn" title="The night sky from your location">Sky from here</button>
-      <button id="settings-toggle" title="Settings">Settings</button>
+      <button id="settings-toggle" title="Date for planet positions and the sky">Date</button>
       <button id="help-toggle" title="Controls">Controls</button>
     </div>
 
     <div id="settings" class="panel">
-      <label>Star magnitude limit <span id="star-limit-v"></span>
-        <input id="star-limit" type="range" min="3" max="18" step="0.1" /></label>
-      <label>Deep sky magnitude limit <span id="ext-limit-v"></span>
-        <input id="ext-limit" type="range" min="6" max="24" step="0.1" /></label>
-      <label>Exposure <span id="exposure-v"></span>
-        <input id="exposure" type="range" min="-3" max="3" step="0.05" /></label>
-      <label>Star point budget <span id="budget-v"></span>
-        <input id="budget" type="range" min="0.2" max="8" step="0.1" /></label>
       <label>Date (planet positions and sky) <span id="date-v"></span>
         <input id="date" type="datetime-local" /></label>
       <button id="date-now" class="small">Use current time</button>
@@ -45,7 +37,7 @@
 
     <div id="help" class="panel">
       <p><b>Look</b> drag &middot; <b>Move</b> W A S D &middot; <b>Up/down</b> R F &middot; <b>Roll</b> Q E &middot; <b>Boost</b> Shift</p>
-      <p><b>Zoom</b> scroll (toward the selected object if any). Movement speed follows the zoom level &middot; <b>Orbit</b> right drag around the selection</p>
+      <p><b>Zoom</b> scroll moves you toward or away from what you are looking at (or the selection). Movement speed follows the zoom level &middot; <b>Orbit</b> right drag around the selection</p>
       <p><b>Select</b> click &middot; <b>Fly to</b> double click or search &middot; <b>Home</b> H</p>
       <p>Speed adapts to the nearest object, so the same keys work from planets to superclusters.</p>
     </div>

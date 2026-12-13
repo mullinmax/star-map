@@ -16,6 +16,14 @@ const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
 const SYSTEM_RANGE_PC = 0.05;
 
+// Automatic detail: start at roughly naked eye depth and keep loading fainter stars
+// while the frame rate and memory allow.
+const START_DEPTH = 9;
+const MAX_DEPTH = 25;
+const POINT_BUDGET = (navigator.deviceMemory ?? 4) >= 8 ? 6_000_000 : (navigator.deviceMemory ?? 4) <= 2 ? 1_500_000 : 3_000_000;
+// Auto exposure aims for about this many full brightness stars on a 1000x650 screen.
+const BRIGHT_TARGET = 2500;
+
 async function loadMeta(status) {
   for (;;) {
     try {
@@ -44,9 +52,14 @@ async function main() {
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1e-14, 1e12);
 
   const shared = {
-    uStarMagLimit: { value: ui.settings.starLimit },
-    uExtMagLimit: { value: ui.settings.extLimit },
-    uExposure: { value: ui.settings.exposure },
+    // Brightness reference (auto exposure): stars at this apparent magnitude draw at full intensity.
+    uStarMagLimit: { value: 8.5 },
+    uExtMagLimit: { value: 15 },
+    uExposure: { value: 1 },
+    // Faintest magnitude loaded so far (grows while the view is idle), and the intensity
+    // of the faintest dots, lowered when the screen is crowded so it never washes out.
+    uLoadLimit: { value: START_DEPTH },
+    uFloor: { value: 0.3 },
     uPixelScale: { value: 1 },
     uNearFade: { value: 2e-7 },
     uHide: { value: new THREE.Vector4(0, 0, 0, 999) },
@@ -75,13 +88,13 @@ async function main() {
   if (meta.layers.extended) {
     layers.extended = new LayerLOD({
       name: 'extended', meta: meta.layers.extended, fetcher, scene, buildMesh: buildExtendedMesh, shared,
-      magLimit: () => shared.uExtMagLimit.value, sizeFactor: 0.6, budget: 600_000,
+      magLimit: () => Math.max(15, shared.uLoadLimit.value + 6.5), sizeFactor: 0.6, budget: 600_000,
     });
   }
   if (meta.layers.stars) {
     layers.stars = new LayerLOD({
       name: 'stars', meta: meta.layers.stars, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uStarMagLimit.value, sizeFactor: 6, budget: ui.settings.budget,
+      magLimit: () => shared.uLoadLimit.value, sizeFactor: 6, budget: POINT_BUDGET,
     });
   }
 
@@ -202,14 +215,19 @@ async function main() {
     placeObserver();
   };
 
-  // Stars currently drawn on screen (in view and above the brightness cut-off).
+  // Stars on screen, with a histogram of their apparent magnitudes for auto exposure.
   const frustum = new THREE.Frustum();
   let onScreen = 0;
+  const HIST_MIN = -10, HIST_STEP = 0.25, HIST_N = 160;
+  const hist = new Uint32Array(HIST_N);
   function countOnScreen(cam) {
+    hist.fill(0);
     if (!layers.stars) return 0;
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    const cutoff = shared.uStarMagLimit.value + 2.5 * Math.log10(shared.uExposure.value / 0.015);
+    // Same visibility rule as the star shader: bright enough for the exposure, or within the loaded depth.
+    const cutoff = Math.max(shared.uLoadLimit.value + 0.75, shared.uStarMagLimit.value + 4.55);
+    const zen = ground.material.uniforms.uZenith.value;
     const v = new THREE.Vector3();
     const box = new THREE.Box3();
     let n = 0;
@@ -223,13 +241,76 @@ async function main() {
       for (let i = 0, j = 0; i < mag.length; i++, j += 3) {
         const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
         const d2 = x * x + y * y + z * z;
-        if (mag[i] + 2.5 * Math.log10(Math.max(d2, 1e-24) / 100) > cutoff) continue;
-        if (ground.visible && x * ground.material.uniforms.uZenith.value.x + y * ground.material.uniforms.uZenith.value.y + z * ground.material.uniforms.uZenith.value.z < 0) continue;
-        if (frustum.containsPoint(v.set(x, y, z))) n++;
+        if (d2 < 1e-14) continue; // the star the camera sits at (drawn by the system view)
+        const m = mag[i] + 2.5 * Math.log10(Math.max(d2, 1e-24) / 100);
+        if (m > cutoff) continue;
+        if (ground.visible && x * zen.x + y * zen.y + z * zen.z < 0) continue;
+        if (!frustum.containsPoint(v.set(x, y, z))) continue;
+        n++;
+        hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))]++;
       }
     }
     return n;
   }
+
+  // Auto exposure and auto depth.
+  let fps = 60;
+  let depthTick = 0;
+  let exposureGoal = shared.uStarMagLimit.value;
+  function updateExposureGoal(n) {
+    const target = BRIGHT_TARGET * (innerWidth * innerHeight) / 650000;
+    let acc = 0, goal = shared.uLoadLimit.value;
+    for (let i = 0; i < HIST_N; i++) {
+      acc += hist[i];
+      if (acc >= target) {
+        goal = HIST_MIN + (i + 1) * HIST_STEP;
+        break;
+      }
+    }
+    exposureGoal = Math.min(Math.max(goal, 1), shared.uLoadLimit.value);
+    // Faint dots: visible when sparse, dimmer when they would cover the screen.
+    const pixels = innerWidth * innerHeight * renderer.getPixelRatio() ** 2;
+    const coverage = (n * 6) / pixels;
+    shared.uFloor.value = Math.min(0.3, 0.12 / Math.max(coverage, 1e-6));
+  }
+  function autoDepth(dt, now) {
+    fps += (1 / Math.max(dt, 1e-3) - fps) * Math.min(1, dt * 2);
+    const ref = shared.uStarMagLimit;
+    ref.value += (exposureGoal - ref.value) * Math.min(1, dt * 1.5);
+    shared.uExtMagLimit.value = ref.value + 6.5;
+    if (now - depthTick < 1000 || !layers.stars || window.__starmapFixedDepth) return;
+    depthTick = now;
+    const depth = shared.uLoadLimit;
+    const busy = layers.stars.pending > 0 || fetcher.queue.length > 0;
+    if (fps < 24 && depth.value > 7) depth.value -= 0.5;
+    else if (!busy && fps > 40 && layers.stars.loadedPoints < POINT_BUDGET * 0.9 && depth.value < MAX_DEPTH) depth.value += 0.25;
+  }
+
+  // What the camera is looking at: the system it is in, else a typical distance of the
+  // bright stars near the middle of the screen.
+  controls.focus = () => {
+    const cam = controls.position;
+    if (system.active) {
+      const o = system.object;
+      const d = Math.hypot(o.x - cam[0], o.y - cam[1], o.z - cam[2]);
+      if (d < SYSTEM_RANGE_PC) return Math.max(d, 1e-7);
+    }
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(controls.quat);
+    const cosCone = Math.cos((20 * Math.PI) / 180);
+    const limit = shared.uStarMagLimit.value + 2;
+    const dists = [];
+    for (const lod of Object.values(layers)) {
+      for (const o of lod.visibleObjects(cam)) {
+        const d = Math.hypot(o.x, o.y, o.z);
+        if (d < 1e-7 || (o.x * fwd.x + o.y * fwd.y + o.z * fwd.z) / d < cosCone) continue;
+        if (lod === layers.stars && apparentMag(o.absmag, d) > limit) continue;
+        dists.push(d);
+      }
+    }
+    if (dists.length < 5) return null;
+    dists.sort((a, b) => a - b);
+    return dists[Math.floor(dists.length * 0.25)];
+  };
 
   ui.onSearchPick = async (r) => {
     const obj = await getObject(r.layer, r.node, r.i);
@@ -252,18 +333,12 @@ async function main() {
 
   function pick(px, py) {
     const cam = controls.position;
-    if (observer && Math.hypot(cam[0] - observer.pos[0], cam[1] - observer.pos[1], cam[2] - observer.pos[2]) > 1e-6) leaveObserver();
-    {
-      const hx = Math.fround(cam[0]), hy = Math.fround(cam[1]), hz = Math.fround(cam[2]);
-      shared.uCamHi.value.set(hx, hy, hz);
-      shared.uCamLo.value.set(cam[0] - hx, cam[1] - hy, cam[2] - hz);
-    }
     const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
     const w = innerWidth, h = innerHeight;
     let best = null;
     let bestScore = Infinity;
     for (const [name, lod] of Object.entries(layers)) {
-      const limit = name === 'stars' ? shared.uStarMagLimit.value : shared.uExtMagLimit.value;
+      const limit = name === 'stars' ? Math.min(shared.uLoadLimit.value, shared.uStarMagLimit.value + 3) : shared.uExtMagLimit.value;
       for (const o of lod.visibleObjects(cam)) {
         const cw = m[3] * o.x + m[7] * o.y + m[11] * o.z + m[15];
         if (cw <= 0) continue;
@@ -292,10 +367,6 @@ async function main() {
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    shared.uStarMagLimit.value = ui.settings.starLimit;
-    shared.uExtMagLimit.value = ui.settings.extLimit;
-    shared.uExposure.value = ui.settings.exposure;
-    if (layers.stars) layers.stars.budget = ui.settings.budget;
 
     // Speed reference: nearest thing we know about.
     let nearest = Math.min(layers.stars?.nearest ?? Infinity, (layers.extended?.nearest ?? Infinity) * 0.5);
@@ -308,6 +379,14 @@ async function main() {
     controls.nearest = Number.isFinite(nearest) ? nearest : Math.max(1, Math.hypot(...controls.position) * 0.1);
     controls.update(dt);
     const cam = controls.position;
+    if (observer && Math.hypot(cam[0] - observer.pos[0], cam[1] - observer.pos[1], cam[2] - observer.pos[2]) > 1e-6) leaveObserver();
+    // Every shader draws relative to the camera, so this must follow the camera each frame.
+    {
+      const hx = Math.fround(cam[0]), hy = Math.fround(cam[1]), hz = Math.fround(cam[2]);
+      shared.uCamHi.value.set(hx, hy, hz);
+      shared.uCamLo.value.set(cam[0] - hx, cam[1] - hy, cam[2] - hz);
+    }
+    autoDepth(dt, now);
 
     for (const lod of Object.values(layers)) lod.update(cam, now);
     milkyWay.update(cam, camera);
@@ -342,6 +421,7 @@ async function main() {
     if (now - lastSlow > 500) {
       lastSlow = now;
       onScreen = countOnScreen(cam);
+      updateExposureGoal(onScreen);
       ui.hud({
         position: formatDistance(Math.hypot(...cam)),
         speed: formatDistance((controls.zoomDist ?? controls.nearest) * controls.speedFactor) + '/s',
