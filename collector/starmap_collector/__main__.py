@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 import traceback
@@ -46,6 +47,32 @@ def fetch_all(cfg: Config, force: bool = False) -> dict:
     return results
 
 
+def drop_privileges(data_dir) -> None:
+    """When started as root, make the data dir writable by PUID/PGID and switch to that user.
+
+    This lets the collector work with bind mounted host folders owned by any user.
+    """
+    if os.name != "posix" or os.getuid() != 0:
+        return
+    uid = int(os.environ.get("PUID", "1000"))
+    gid = int(os.environ.get("PGID", str(uid)))
+    if uid == 0:
+        log.warning("PUID=0: running as root")
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    st = data_dir.stat()
+    if (st.st_uid, st.st_gid) != (uid, gid):
+        log.info("taking ownership of %s for %d:%d", data_dir, uid, gid)
+        for root, dirs, files in os.walk(data_dir):
+            os.chown(root, uid, gid)
+            for name in files:
+                os.chown(os.path.join(root, name), uid, gid, follow_symlinks=False)
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(uid)
+    os.environ["HOME"] = str(data_dir)
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="starmap-collector")
     p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build"])
@@ -57,6 +84,7 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     cfg = Config()
+    drop_privileges(cfg.data_dir)
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
 
     while True:
