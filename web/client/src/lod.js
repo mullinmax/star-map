@@ -1,0 +1,220 @@
+// Level of detail manager for one octree layer.
+//
+// Every frame we walk the loaded part of the tree.  A child is wanted when
+// the brightest object it contains (known from the parent's header) would be
+// visible from the camera at the nearest point of its cube, or when the cube
+// is large on screen.  Wanted nodes are loaded best-first under a point
+// budget; nodes that stay unwanted are evicted least recently used first.
+
+import { decodeTile, distToBox, keyBounds } from './tiles.js';
+import { Fetcher } from './fetcher.js';
+
+const MAG_MARGIN = 0.75;
+
+export class LayerLOD {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, sizeFactor, budget }) {
+    this.name = name;
+    this.meta = meta;
+    this.fetcher = fetcher;
+    this.scene = scene;
+    this.buildMesh = buildMesh;
+    this.shared = shared;
+    this.magLimit = magLimit; // () => number
+    this.sizeFactor = sizeFactor;
+    this.budget = budget;
+    this.nodes = new Map();
+    this.loadedPoints = 0;
+    this.visiblePoints = 0;
+    this.visibleNodes = 0;
+    this.nearest = Infinity;
+    this.frame = 0;
+    const root = this._node('r', meta.root_hash, meta.root_min_absmag ?? -30, meta.count);
+    root.pinned = true;
+  }
+
+  _node(key, hash, minAbsmag, subtreeCount) {
+    let n = this.nodes.get(key);
+    if (n) return n;
+    const { center, half } = keyBounds(key, this.meta.root_half);
+    n = {
+      key, hash, minAbsmag, subtreeCount, center, half,
+      state: 'new', tile: null, mesh: null, children: [], lastWanted: 0, fade: 0, priority: 0,
+    };
+    this.nodes.set(key, n);
+    return n;
+  }
+
+  _score(node, cam) {
+    const d = distToBox(cam, node.center, node.half);
+    const m = node.minAbsmag + 5 * Math.log10(Math.max(d, 1e-9) / 10);
+    const size = node.half / Math.max(d, 1e-9);
+    return { d, m, size };
+  }
+
+  update(cam, now) {
+    this.frame++;
+    const limit = this.magLimit() + MAG_MARGIN;
+    const root = this.nodes.get('r');
+    const wanted = [];
+    let points = 0;
+    // Best-first expansion (smallest apparent magnitude first).
+    const open = [{ node: root, m: -Infinity }];
+    let nearest = Infinity;
+    while (open.length) {
+      let bi = 0;
+      for (let i = 1; i < open.length; i++) if (open[i].m < open[bi].m) bi = i;
+      const { node } = open[bi];
+      open[bi] = open[open.length - 1];
+      open.pop();
+      node.lastWanted = now;
+      if (node.state !== 'loaded') {
+        if (node.state === 'new') this._load(node, node.priority);
+        continue;
+      }
+      if (points + node.tile.count > this.budget && node !== root) continue;
+      points += node.tile.count;
+      wanted.push(node);
+      if (node.tile.count && this.frame % 10 === 0) {
+        const dc = distToBox(cam, node.center, node.half);
+        if (dc < nearest) nearest = this._nearestIn(node, cam, nearest);
+      }
+      for (const child of node.children) {
+        const s = this._score(child, cam);
+        if (s.m < limit || s.size > this.sizeFactor) {
+          child.priority = s.m - 3 * Math.log2(1 + s.size);
+          open.push({ node: child, m: child.priority });
+        }
+      }
+    }
+    if (this.frame % 10 === 0) this.nearest = nearest;
+
+    // Show wanted, hide the rest, evict stale nodes over budget.
+    const wantedSet = new Set(wanted);
+    let visible = 0;
+    for (const n of this.nodes.values()) {
+      if (!n.mesh) continue;
+      const on = wantedSet.has(n);
+      n.mesh.visible = on;
+      if (on) {
+        n.fade = Math.min(1, n.fade + 0.05);
+        visible += n.tile.count;
+        n.mesh.material.uniforms.uFade.value = n.fade;
+        n.mesh.material.uniforms.uOffset.value.set(
+          n.center[0] - cam[0], n.center[1] - cam[1], n.center[2] - cam[2],
+        );
+      } else {
+        n.fade = 0;
+      }
+    }
+    this.visiblePoints = visible;
+    this.visibleNodes = wanted.length;
+    if (this.loadedPoints > this.budget * 1.6) this._evict(wantedSet, now);
+    this.fetcher.cancel((layer, key) => {
+      if (layer !== this.name) return false;
+      const n = this.nodes.get(key);
+      return n && now - n.lastWanted > 2000;
+    });
+  }
+
+  _nearestIn(node, cam, best) {
+    const p = node.tile.positions;
+    const cx = node.center[0] - cam[0], cy = node.center[1] - cam[1], cz = node.center[2] - cam[2];
+    let b2 = best * best;
+    for (let i = 0; i < p.length; i += 3) {
+      const x = p[i] + cx, y = p[i + 1] + cy, z = p[i + 2] + cz;
+      const d2 = x * x + y * y + z * z;
+      if (d2 < b2) b2 = d2;
+    }
+    return Math.sqrt(b2);
+  }
+
+  _load(node, priority) {
+    node.state = 'loading';
+    this.fetcher
+      .load(this.name, node.key, node.hash, priority)
+      .then((buf) => {
+        const tile = decodeTile(buf);
+        node.tile = tile;
+        node.children = tile.children.map((c) => this._node(node.key + c.digit, c.hash, c.minAbsmag, c.count));
+        if (tile.count) {
+          node.mesh = this.buildMesh(tile, this.shared);
+          node.mesh.visible = false;
+          this.scene.add(node.mesh);
+        }
+        this.loadedPoints += tile.count;
+        node.state = 'loaded';
+      })
+      .catch((err) => {
+        node.state = 'new';
+        if (err.message !== 'cancelled') {
+          console.warn(err);
+          node.state = 'error';
+          setTimeout(() => (node.state = 'new'), 10000);
+        }
+      });
+  }
+
+  _evict(wantedSet, now) {
+    const cands = [...this.nodes.values()].filter(
+      (n) => n.state === 'loaded' && !n.pinned && !wantedSet.has(n) && now - n.lastWanted > 5000,
+    );
+    cands.sort((a, b) => a.lastWanted - b.lastWanted || b.key.length - a.key.length);
+    for (const n of cands) {
+      if (this.loadedPoints <= this.budget * 1.2) break;
+      this._unload(n);
+    }
+  }
+
+  _unload(n) {
+    // Drop the whole subtree's bookkeeping below n; its children get rediscovered on reload.
+    const stack = [n];
+    while (stack.length) {
+      const x = stack.pop();
+      for (const c of x.children) stack.push(c);
+      if (x.mesh) {
+        this.scene.remove(x.mesh);
+        x.mesh.geometry.dispose();
+        x.mesh.material.dispose();
+        x.mesh = null;
+      }
+      if (x.tile) this.loadedPoints -= x.tile.count;
+      x.tile = null;
+      this.fetcher.forget(Fetcher.id(this.name, x.key));
+      if (x !== n) this.nodes.delete(x.key);
+      x.children = [];
+      x.state = 'new';
+    }
+  }
+
+  // Closest object to the camera within maxDist: {node, i, dist} or null.
+  nearestObject(cam, maxDist) {
+    let best = null;
+    let b2 = maxDist * maxDist;
+    for (const n of this.nodes.values()) {
+      if (!n.tile || !n.tile.count || distToBox(cam, n.center, n.half) > maxDist) continue;
+      const p = n.tile.positions;
+      const cx = n.center[0] - cam[0], cy = n.center[1] - cam[1], cz = n.center[2] - cam[2];
+      for (let i = 0, j = 0; j < p.length; i++, j += 3) {
+        const x = p[j] + cx, y = p[j + 1] + cy, z = p[j + 2] + cz;
+        const d2 = x * x + y * y + z * z;
+        if (d2 < b2) {
+          b2 = d2;
+          best = { node: n, i, dist: Math.sqrt(d2) };
+        }
+      }
+    }
+    return best;
+  }
+
+  // Visible objects for picking: yields {node, i, x, y, z (camera relative), absmag}.
+  *visibleObjects(cam) {
+    for (const n of this.nodes.values()) {
+      if (!n.mesh || !n.mesh.visible) continue;
+      const p = n.tile.positions;
+      const cx = n.center[0] - cam[0], cy = n.center[1] - cam[1], cz = n.center[2] - cam[2];
+      for (let i = 0, j = 0; j < p.length; i++, j += 3) {
+        yield { node: n, i, x: p[j] + cx, y: p[j + 1] + cy, z: p[j + 2] + cz, absmag: n.tile.absmag[i] };
+      }
+    }
+  }
+}

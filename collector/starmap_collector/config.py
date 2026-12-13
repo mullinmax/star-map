@@ -1,0 +1,67 @@
+"""Runtime configuration, read from environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ALL_SOURCES = ["solar", "hyg", "openngc", "exoplanets", "gaia", "glade"]
+DEFAULT_SOURCES = ["solar", "hyg", "openngc", "exoplanets", "gaia"]
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(name, default)
+
+
+def _list(name: str, default: list[str]) -> list[str]:
+    raw = os.environ.get(name)
+    if not raw:
+        return list(default)
+    if raw.strip().lower() == "all":
+        return list(ALL_SOURCES)
+    return [s.strip().lower() for s in raw.split(",") if s.strip()]
+
+
+@dataclass
+class Config:
+    data_dir: Path = field(default_factory=lambda: Path(_env("STARMAP_DATA", "/data")))
+    sources: list[str] = field(default_factory=lambda: _list("STARMAP_SOURCES", DEFAULT_SOURCES))
+
+    # Refetch a source when its staged data is older than this many days.
+    refresh_days: float = field(default_factory=lambda: float(_env("STARMAP_REFRESH_DAYS", "30")))
+    # 0 = run once and exit; otherwise rerun the whole pipeline every N hours.
+    schedule_hours: float = field(default_factory=lambda: float(_env("STARMAP_SCHEDULE_HOURS", "0")))
+
+    # Gaia DR3: faintest G magnitude to collect.  ~13 gives ~10M stars, 21 is everything (1.8B).
+    gaia_mag_limit: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_MAG_LIMIT", "12")))
+    gaia_bright_limit: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_BRIGHT_LIMIT", "3")))
+    # Number of sky chunks for Gaia queries.  0 = choose from the magnitude limit.
+    gaia_chunks: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_CHUNKS", "0")))
+    gaia_tap_url: str = field(
+        default_factory=lambda: _env("STARMAP_GAIA_TAP", "https://gea.esac.esa.int/tap-server/tap")
+    )
+    exoplanet_tap_url: str = field(
+        default_factory=lambda: _env("STARMAP_EXOPLANET_TAP", "https://exoplanetarchive.ipac.caltech.edu/TAP")
+    )
+    glade_url: str = field(
+        default_factory=lambda: _env("STARMAP_GLADE_URL", "https://glade.elte.hu/GLADE+.txt")
+    )
+
+    # Octree: objects kept per node, and target objects per SQLite shard.
+    node_capacity: int = field(default_factory=lambda: int(_env("STARMAP_NODE_CAPACITY", "8192")))
+    shard_max_objects: int = field(default_factory=lambda: int(_env("STARMAP_SHARD_MAX", "2000000")))
+    # How many finished builds to keep on disk (the live one included).
+    keep_builds: int = field(default_factory=lambda: int(_env("STARMAP_KEEP_BUILDS", "2")))
+
+    @property
+    def staging_dir(self) -> Path:
+        return self.data_dir / "staging"
+
+    @property
+    def work_dir(self) -> Path:
+        return self.data_dir / "work"
+
+    @property
+    def db_dir(self) -> Path:
+        return self.data_dir / "db"

@@ -1,0 +1,72 @@
+# Tile format (SMT1)
+
+A tile is one octree node: a cube of space holding up to `capacity` objects
+(default 8192), sorted brightest first. Tiles are immutable within a build and
+are what browsers download, cache and share with each other.
+
+Encoder: `collector/starmap_collector/tiles.py`. Decoder: `web/client/src/tiles.js`.
+Keep both in sync with this file. All values are little endian.
+
+## Keys
+
+`r` is the root. Each further character is the child octant `0`-`7`:
+bit 0 set means +x half, bit 1 means +y, bit 2 means +z. Layer extents are
+fixed (stars: half size 2^17 pc, extended: 2^34 pc) so keys are stable between builds.
+
+Coordinates are galactic cartesian parsecs centred on the Sun:
++x towards the Galactic centre, +y along Galactic rotation, +z to the north Galactic pole.
+
+## Header (240 bytes)
+
+| Offset | Type | Field |
+|---|---|---|
+| 0 | 4 bytes | magic `SMT1` |
+| 4 | u8 | layer kind (0 = stars, 1 = extended) |
+| 5 | u8 | level (key length minus 1) |
+| 6 | u8 | child mask (bit d set = child d exists) |
+| 7 | u8 | reserved |
+| 8 | u32 | object count n |
+| 12 | u32 | reserved |
+| 16 | 3 x f64 | cube centre |
+| 40 | f64 | cube half size |
+| 48 | 8 x f32 | per child: brightest absolute magnitude in its subtree |
+| 80 | 8 x u32 | per child: number of objects in its subtree |
+| 112 | 8 x 16 bytes | per child: first 16 bytes of SHA-256 of the child's raw tile |
+
+The child hashes make the tree a Merkle tree. The root hash is published in
+`/api/meta`, so a browser can verify any tile it receives from a peer.
+The per child brightness lets the browser skip children whose brightest
+object would be invisible from the camera without downloading them.
+
+## Body (structure of arrays, n objects)
+
+Positions are float32 offsets from the cube centre.
+
+Stars (20 bytes per object):
+
+| Array | Type |
+|---|---|
+| position | 3n x f32 |
+| absolute magnitude (V) | n x f32 |
+| effective temperature, K | n x u16 |
+| flags (1 = has planets, 2 = proper name) | n x u16 |
+
+Extended objects (28 bytes per object):
+
+| Array | Type |
+|---|---|
+| position | 3n x f32 |
+| absolute magnitude | n x f32 |
+| radius, pc | n x f32 |
+| disc normal x, y, z and axis ratio, each /127 | 4n x i8 |
+| colour temperature, K | n x u16 |
+| kind code, padding | 2n x u8 |
+
+Kind codes: 0 elliptical, 1 lenticular, 2 spiral, 3 barred spiral,
+4 irregular, 5 galaxy (unknown type), 6 Milky Way (drawn volumetrically),
+10 open cluster, 11 globular cluster, 12 planetary nebula, 13 emission nebula,
+14 reflection nebula, 15 supernova remnant, 16 cluster with nebula, 17 dark nebula.
+
+Full object details (names, catalogue ids, exact double precision position,
+planets) are not in tiles; fetch them from
+`/api/{build}/object/{layer}/{key}/{index}`.

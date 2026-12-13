@@ -1,1 +1,134 @@
 # star-map
+
+A 3D map of the universe you can fly through in a browser. Two Docker images:
+
+* **collector** downloads star, galaxy, nebula and planet catalogues, deduplicates them,
+  and builds a sharded, level of detail octree database.
+* **web** serves that database as small binary tiles plus a WebGL viewer that
+  streams only what is visible from the camera, and lets visitors share tiles
+  with each other peer to peer.
+
+No imagery is stored. Every object is stored as numbers (position, absolute
+magnitude, temperature, size, orientation, type) and the renderer recreates its
+appearance: blackbody colour and brightness for stars, procedural discs for
+galaxies, and a raymarched model for the Milky Way's diffuse light.
+
+## Quick start
+
+```sh
+docker compose up -d
+open http://localhost:8080
+```
+
+The first build takes a few minutes with the default settings (about 3 million
+Gaia stars). The page shows a waiting message until it's done. Images are published
+to `ghcr.io/mullinmax/star-map-collector` and `ghcr.io/mullinmax/star-map-web`
+and contain no data.
+
+## How it scales
+
+The browser never downloads the whole catalogue. Each data layer (stars and
+extended objects) is a sparse octree:
+
+* Every node holds up to 8192 objects: **the most luminous ones in its cube**
+  that no ancestor already took. The root holds the brightest supergiants (or
+  galaxies) in the whole layer, and deeper nodes hold progressively fainter
+  objects in smaller cubes. Shallow tiles are the "visible from far away" set
+  and deep tiles are the detail.
+* Each tile's header records, per child, the brightest object in that child's
+  subtree. The viewer only fetches a child if that object would be brighter than
+  the magnitude limit when seen from the camera, or if the cube is large on
+  screen. Anything it skips would have been invisible anyway, so the result
+  looks the same as rendering everything.
+* Loading is best first under a point budget. Unused tiles are evicted least
+  recently used first.
+
+On the server, the octree is split into **SQLite shards**: the collector
+streams objects into spatial buckets on disk and splits any bucket that grows
+past `STARMAP_SHARD_MAX` objects. Dense regions (the solar neighbourhood) end up
+in small cubes and sparse regions in large ones. Each bucket becomes one
+SQLite file with its subtree's tiles and object details. The few top levels
+above the shards live in `<layer>/_top.sqlite`. Memory use is bounded by the
+shard size, which is what makes a full Gaia (1.8 billion stars) build feasible.
+
+Builds are written to a new directory and swapped in atomically through
+`db/CURRENT`. Tile URLs include the build id, so they're cached forever by
+browsers and CDNs.
+
+## Peer to peer
+
+Browsers that are looking at the same region of space are paired by the web
+server (WebSocket signalling at `/api/p2p`) and exchange tiles over WebRTC data
+channels. A browser asks connected peers first and falls back to the server.
+Tiles form a Merkle tree (each header carries its children's SHA-256 hashes,
+and the root hash comes from `/api/meta`), so every tile received from a peer is
+verified before use. A bad peer can only waste time.
+
+P2P needs a secure context (HTTPS, or `localhost`) and a STUN server so browsers
+behind NAT can connect. The default is Google's public STUN server. Set
+`STARMAP_STUN` to use your own, or `STARMAP_P2P=0` to turn it off.
+
+## Data sources
+
+| Source | What | Default |
+|---|---|---|
+| `solar` | The Sun and planets (JPL Keplerian elements) | on |
+| `hyg` | HYG v4.1: Hipparcos, Yale, Gliese (~120k stars, proper names) | on |
+| `openngc` | OpenNGC: NGC/IC/addendum galaxies, nebulae, clusters | on |
+| `exoplanets` | NASA Exoplanet Archive composite parameters | on |
+| `gaia` | Gaia DR3 with Bailer-Jones distances, via ESA TAP | on, G < 12 |
+| `glade` | GLADE+ galaxy catalogue (22M galaxies, 6 GB download) | off |
+
+Duplicates are matched by sky position plus loose distance and brightness
+checks, since distance estimates for one object differ between catalogues.
+Gaia is the backbone for stars; HYG names and exoplanet systems are merged into
+the matching Gaia rows. OpenNGC is preferred over GLADE+ for galaxies.
+Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
+
+## Configuration (collector)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
+| `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
+| `STARMAP_GAIA_CHUNKS` | auto | Number of sky chunks (async TAP jobs) |
+| `STARMAP_SCHEDULE_HOURS` | `0` (compose: `168`) | Rerun the pipeline every N hours; 0 runs once |
+| `STARMAP_REFRESH_DAYS` | `30` | Refetch a source when its staged copy is older |
+| `STARMAP_NODE_CAPACITY` | `8192` | Objects per tile |
+| `STARMAP_SHARD_MAX` | `2000000` | Objects per SQLite shard |
+| `STARMAP_KEEP_BUILDS` | `2` | Finished builds kept on disk |
+
+Commands: `run` (fetch stale sources then build, default), `fetch`, `build`,
+with `--force` to refetch everything.
+
+Gaia downloads are chunked by sky region and resume where they stopped. Going
+to the full catalogue means hundreds of GB of staging data and a long download
+from the ESA archive. Raise `STARMAP_GAIA_MAG_LIMIT` gradually.
+
+## Controls
+
+Drag to look, `W A S D` to move, `R F` up and down, `Q E` roll, `Shift` to boost.
+Scroll zooms (towards the selection if there is one); right drag orbits the
+selection. Click to select, double click or search to fly there. Speed adapts to
+the nearest object, so the same keys work from a planetary system to galaxy
+clusters. Close to a star with known planets, its system appears with orbits.
+The URL keeps your position, so you can share a view.
+
+## Development
+
+```sh
+# collector
+pip install -r collector/requirements.txt pytest httpx
+STARMAP_DATA=./data STARMAP_SOURCES=solar,hyg,openngc python -m starmap_collector --help
+
+# web server (reads ./data/db)
+pip install -r web/server/requirements.txt
+cd web/server && STARMAP_DB=../../data/db uvicorn app:app --port 8080
+
+# client with hot reload (proxies /api to :8080)
+cd web/client && npm install && npm run dev
+
+pytest -q
+```
+
+The tile format is documented in [docs/tile-format.md](docs/tile-format.md).

@@ -1,0 +1,53 @@
+"""Offline checks of the network sources' parsing, using fake service responses."""
+
+import numpy as np
+import pandas as pd
+
+from starmap_collector.config import Config
+from starmap_collector.schema import Staging
+from starmap_collector.sources import exoplanets, gaia, glade
+
+
+def test_gaia_chunking_and_normalise():
+    ranges = list(gaia.chunk_ranges(12))
+    assert ranges[0][1] == 0 and ranges[-1][2] == gaia.HEALPIX12_PIXELS * gaia.SOURCE_ID_PER_PIXEL
+    raw = pd.DataFrame(
+        {"source_id": [1, 2, 3], "ra": [10.0, 20.0, 30.0], "dec": [0.0, 10.0, -10.0],
+         "phot_g_mean_mag": [8.0, 9.0, 10.0], "bp_rp": [0.8, np.nan, 1.5],
+         "parallax": [10.0, 0.1, 5.0], "parallax_over_error": [50.0, 1.0, 20.0],
+         "r_med_geo": [np.nan, np.nan, 210.0], "r_med_photogeo": [99.0, np.nan, np.nan],
+         "teff_gspphot": [np.nan, 6000.0, 4500.0], "radius_gspphot": [1.0, np.nan, 0.7]}
+    )
+    out = gaia.normalise_chunk(raw)
+    assert list(out["source_id"]) == ["1", "3"]  # star 2 has no usable distance
+    assert np.allclose(out["dist_pc"], [99.0, 210.0])
+    assert out["name"].iloc[0] == "Gaia DR3 1"
+
+
+def test_exoplanets(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARMAP_DATA", str(tmp_path))
+    fake = pd.DataFrame(
+        {"pl_name": ["X b", "X c"], "hostname": ["X", "X"], "ra": [5.0, 5.0], "dec": [5.0, 5.0],
+         "sy_dist": [20.0, 20.0], "sy_vmag": [8.0, 8.0], "sy_gaiamag": [7.9, 7.9], "st_teff": [5000.0, 5000.0],
+         "st_rad": [0.8, 0.8], "st_mass": [0.9, 0.9], "pl_orbsmax": [0.05, np.nan],
+         "pl_orbeccen": [0.0, 0.1], "pl_orbincl": [88.0, np.nan], "pl_orblper": [np.nan, 90.0],
+         "pl_orbper": [4.0, 30.0], "pl_rade": [11.0, 2.0], "pl_bmasse": [300.0, 5.0], "pl_eqt": [1200.0, 500.0]}
+    )
+    monkeypatch.setattr(exoplanets.Tap, "sync", lambda self, q: fake)
+    cfg = Config()
+    st = Staging(cfg.staging_dir, "exoplanets")
+    assert exoplanets.fetch(cfg, st, None) == {"stars": 1, "planets": 2}
+    planets = st.read("planets")
+    assert planets["a_au"].notna().all()  # second planet's a filled from Kepler's law
+    assert st.read("stars")["system_id"].iloc[0] == "exo:X"
+
+
+def test_glade_normalise():
+    df = pd.DataFrame(
+        {"pgc": [2557.0, np.nan], "gwgc": ["NGC0224", None], "hyperleda": ["NGC0224", None], "type": ["G", "G"],
+         "ra": [10.68, 150.0], "dec": [41.27, 2.0], "B": [4.36, 15.0], "B_abs": [np.nan, np.nan],
+         "K": [0.8, 12.0], "d_L": [0.78, 100.0]}
+    )
+    out = glade.normalise_chunk(df, 0)
+    assert len(out) == 2 and out["name"].iloc[0] == "NGC0224"
+    assert np.allclose(np.linalg.norm(out[["nx", "ny", "nz"]].to_numpy(), axis=1), 1, atol=1e-5)

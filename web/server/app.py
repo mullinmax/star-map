@@ -1,0 +1,326 @@
+"""star-map web server: tile API, object details, search and P2P signalling.
+
+Reads the collector's output read only.  Tile URLs embed the build id, so
+responses are immutable and cached forever by browsers and proxies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from collections import OrderedDict
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+log = logging.getLogger("starmap.web")
+logging.basicConfig(level=os.environ.get("STARMAP_LOG_LEVEL", "INFO"))
+
+DB_DIR = Path(os.environ.get("STARMAP_DB", "/data/db"))
+STATIC_DIR = Path(os.environ.get("STARMAP_STATIC", Path(__file__).resolve().parent.parent / "client" / "dist"))
+STUN_SERVERS = [s for s in os.environ.get("STARMAP_STUN", "stun:stun.l.google.com:19302").split(",") if s]
+P2P_ENABLED = os.environ.get("STARMAP_P2P", "1") not in ("0", "false", "no")
+MAX_SHARD_CONNECTIONS = int(os.environ.get("STARMAP_MAX_OPEN_SHARDS", "256"))
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
+class Build:
+    """One collector build: the index plus lazily opened shard files."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.id = path.name
+        self._local = threading.local()
+        idx = self._connect(path / "index.sqlite")
+        self.meta = {k: json.loads(v) for k, v in idx.execute("SELECT key, value FROM meta")}
+        self.layers = {n: json.loads(m) for n, m in idx.execute("SELECT name, meta FROM layers")}
+        self.shards: dict[str, dict[str, str]] = {}
+        for layer, key, file in idx.execute("SELECT layer, key, file FROM shards"):
+            self.shards.setdefault(layer, {})[key] = file
+        self.top_keys: dict[str, set[str]] = {}
+        for layer, m in self.layers.items():
+            keys = set()
+            if m.get("top_file"):
+                top = self._connect(path / m["top_file"])
+                keys = {k for (k,) in top.execute("SELECT key FROM nodes")}
+                top.close()
+            self.top_keys[layer] = keys
+        idx.close()
+
+    @staticmethod
+    def _connect(path: Path) -> sqlite3.Connection:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+        con.execute("PRAGMA query_only=1")
+        return con
+
+    def _conns(self) -> OrderedDict:
+        c = getattr(self._local, "conns", None)
+        if c is None:
+            c = self._local.conns = OrderedDict()
+        return c
+
+    def con(self, rel: str) -> sqlite3.Connection:
+        conns = self._conns()
+        if rel in conns:
+            conns.move_to_end(rel)
+            return conns[rel]
+        con = self._connect(self.path / rel)
+        conns[rel] = con
+        while len(conns) > MAX_SHARD_CONNECTIONS:
+            _, old = conns.popitem(last=False)
+            old.close()
+        return conns[rel]
+
+    def locate(self, layer: str, key: str) -> str | None:
+        """File holding a node: the layer's top file above the shards, else the shard prefixing it."""
+        if layer not in self.layers:
+            return None
+        if key in self.top_keys[layer]:
+            return self.layers[layer]["top_file"]
+        shards = self.shards.get(layer, {})
+        for j in range(len(key), 0, -1):
+            f = shards.get(key[:j])
+            if f:
+                return f
+        return None
+
+    def tile(self, layer: str, key: str) -> bytes | None:
+        f = self.locate(layer, key)
+        if f is None:
+            return None
+        row = self.con(f).execute("SELECT tile FROM nodes WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def obj(self, layer: str, key: str, i: int) -> dict | None:
+        f = self.locate(layer, key)
+        if f is None:
+            return None
+        cur = self.con(f).execute("SELECT * FROM objects WHERE node=? AND i=?", (key, i))
+        row = cur.fetchone()
+        if row is None:
+            return None
+        rec = dict(zip([d[0] for d in cur.description], row))
+        rec["layer"] = layer
+        rec["aliases"] = [a for a in (rec.get("aliases") or "").split("|") if a]
+        sys_id = rec.get("system_id")
+        if sys_id:
+            rows = self.con("index.sqlite").execute("SELECT data FROM planets WHERE system_id=?", (sys_id,))
+            rec["planets"] = [json.loads(d) for (d,) in rows]
+        return rec
+
+    def search(self, q: str, limit: int) -> list[dict]:
+        q = q.strip().lower()
+        if not q:
+            return []
+        rows = self.con("index.sqlite").execute(
+            "SELECT display, layer, node, i, absmag FROM names WHERE name_lc >= ? AND name_lc < ? "
+            "ORDER BY (name_lc = ?) DESC, absmag LIMIT ?",
+            (q, q + "￿", q, limit * 3),
+        ).fetchall()
+        out, seen = [], set()
+        for display, layer, node, i, absmag in rows:
+            if (layer, node, i) in seen:
+                continue
+            seen.add((layer, node, i))
+            o = self.obj(layer, node, i)
+            if o:
+                out.append({"match": display, "name": o["name"], "layer": layer, "node": node, "i": i,
+                            "x": o["x"], "y": o["y"], "z": o["z"], "absmag": absmag, "source": o["source"]})
+            if len(out) >= limit:
+                break
+        return out
+
+
+class Store:
+    """Tracks the live build (db/CURRENT) and keeps recent builds open."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.builds: dict[str, Build] = {}
+        self.current_id: str | None = None
+        self._checked = 0.0
+        self._lock = threading.Lock()
+
+    def refresh(self, force: bool = False) -> None:
+        if not force and time.time() - self._checked < 5:
+            return
+        with self._lock:
+            self._checked = time.time()
+            cur = self.root / "CURRENT"
+            if not cur.exists():
+                return
+            bid = cur.read_text().strip()
+            if bid != self.current_id and (self.root / bid / "index.sqlite").exists():
+                self.builds[bid] = Build(self.root / bid)
+                self.current_id = bid
+                log.info("serving build %s", bid)
+            for old in [b for b in self.builds if b != self.current_id and not (self.root / b).exists()]:
+                del self.builds[old]
+
+    def current(self) -> Build:
+        self.refresh()
+        if not self.current_id:
+            raise HTTPException(503, "no data yet: the collector has not finished its first build")
+        return self.builds[self.current_id]
+
+    def get(self, build_id: str) -> Build:
+        self.refresh()
+        b = self.builds.get(build_id)
+        if b is None and (self.root / build_id / "index.sqlite").exists() and build_id.startswith("build-"):
+            with self._lock:
+                b = self.builds[build_id] = Build(self.root / build_id)
+        if b is None:
+            raise HTTPException(410, "build no longer available, reload /api/meta")
+        return b
+
+
+store = Store(DB_DIR)
+app = FastAPI(title="star-map", docs_url="/api/docs", openapi_url="/api/openapi.json")
+
+
+@app.get("/api/health")
+def health():
+    store.refresh(force=True)
+    return {"ok": True, "build": store.current_id}
+
+
+@app.get("/api/meta")
+def meta():
+    b = store.current()
+    body = {
+        "build": b.id,
+        "meta": b.meta,
+        "layers": b.layers,
+        "p2p": {"enabled": P2P_ENABLED, "iceServers": [{"urls": s} for s in STUN_SERVERS]},
+    }
+    return JSONResponse(body, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/{build_id}/tile/{layer}/{key}")
+def tile(build_id: str, layer: str, key: str):
+    if not key.startswith("r") or (key != "r" and not all(c in "01234567" for c in key[1:])):
+        raise HTTPException(400, "bad key")
+    blob = store.get(build_id).tile(layer, key)
+    if blob is None:
+        raise HTTPException(404, "no such tile")
+    return Response(
+        blob,
+        media_type="application/octet-stream",
+        headers={"Content-Encoding": "gzip", "Cache-Control": IMMUTABLE},
+    )
+
+
+@app.get("/api/{build_id}/object/{layer}/{key}/{i}")
+def obj(build_id: str, layer: str, key: str, i: int):
+    rec = store.get(build_id).obj(layer, key, i)
+    if rec is None:
+        raise HTTPException(404, "no such object")
+    return JSONResponse(rec, headers={"Cache-Control": IMMUTABLE})
+
+
+@app.get("/api/search")
+def search(q: str = Query(..., min_length=1, max_length=100), limit: int = Query(12, ge=1, le=50)):
+    b = store.current()
+    return {"build": b.id, "results": b.search(q, limit)}
+
+
+# ------------------------------------------------------------------ P2P signalling
+class Hub:
+    """Pairs browsers looking at the same region and relays WebRTC signalling.
+
+    The server never sees tile data on this path; peers verify everything they
+    receive against hashes from tiles they already trust.
+    """
+
+    MAX_PEERS_SUGGESTED = 6
+    MAX_MSG = 64 * 1024
+
+    def __init__(self):
+        self.peers: dict[str, dict] = {}  # id -> {ws, build, cell}
+
+    def suggest(self, me: str) -> list[str]:
+        mine = self.peers[me]
+        cands = [
+            (self._shared(mine["cell"], p["cell"]), pid)
+            for pid, p in self.peers.items()
+            if pid != me and p["build"] == mine["build"]
+        ]
+        cands.sort(reverse=True)
+        return [pid for _, pid in cands[: self.MAX_PEERS_SUGGESTED]]
+
+    @staticmethod
+    def _shared(a: str, b: str) -> int:
+        n = 0
+        for x, y in zip(a, b):
+            if x != y:
+                break
+            n += 1
+        return n
+
+
+hub = Hub()
+
+
+@app.websocket("/api/p2p")
+async def p2p(ws: WebSocket):
+    if not P2P_ENABLED:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    pid = secrets.token_hex(8)
+    hub.peers[pid] = {"ws": ws, "build": None, "cell": "r"}
+    try:
+        while True:
+            text = await ws.receive_text()
+            if len(text) > Hub.MAX_MSG:
+                continue
+            try:
+                msg = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            t = msg.get("t")
+            me = hub.peers[pid]
+            if t == "hello":
+                me["build"] = str(msg.get("build", ""))[:64]
+                me["cell"] = str(msg.get("cell", "r"))[:48]
+                await ws.send_json({"t": "welcome", "id": pid, "peers": hub.suggest(pid)})
+            elif t == "cell":
+                me["cell"] = str(msg.get("cell", "r"))[:48]
+            elif t == "find":
+                await ws.send_json({"t": "peers", "peers": hub.suggest(pid)})
+            elif t == "signal":
+                to = hub.peers.get(str(msg.get("to")))
+                if to is not None:
+                    try:
+                        await to["ws"].send_json({"t": "signal", "from": pid, "data": msg.get("data")})
+                    except Exception:
+                        pass
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.peers.pop(pid, None)
+
+
+@app.get("/api/p2p/stats")
+def p2p_stats():
+    return {"peers": len(hub.peers)}
+
+
+# ------------------------------------------------------------------ static client
+if STATIC_DIR.exists():
+    app.mount("/assets", StaticFiles(directory=STATIC_DIR / "assets", check_dir=False), name="assets")
+
+    @app.get("/{path:path}")
+    def spa(path: str):
+        f = (STATIC_DIR / path).resolve()
+        if path and f.is_file() and STATIC_DIR.resolve() in f.parents:
+            return FileResponse(f)
+        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
