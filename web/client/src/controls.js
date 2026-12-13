@@ -3,7 +3,6 @@
 // Scroll zooms; the zoom level (a distance in parsecs) also sets the W A S D
 // speed, so the same keys cross a planetary system or a galaxy cluster in
 // a few seconds.
-// cross a planetary system or a galaxy cluster in a few seconds.
 
 import * as THREE from 'three';
 
@@ -22,6 +21,10 @@ export class FlightControls {
     this.dragging = false;
     this.lastPointer = null;
     this.onUserMove = null;
+    // () => distance in pc to what is in the middle of the view, or null.  Asked at the
+    // start of each scroll gesture so a zoom moves the camera by a matching amount.
+    this.focus = null;
+    this.lastZoom = 0;
     this._bind();
   }
 
@@ -109,6 +112,12 @@ export class FlightControls {
       this.position = [t[0] + rel[0] * f, t[1] + rel[1] * f, t[2] + rel[2] * f];
       this.zoomDist = nd;
     } else {
+      const now = performance.now();
+      if (this.focus && (now - this.lastZoom > 600 || this.zoomDist == null)) {
+        const f = this.focus();
+        if (f) this.zoomDist = f;
+      }
+      this.lastZoom = now;
       const z = this.zoomDist ?? Math.max(this.nearest, 1e-9);
       const nz = Math.min(Math.max(z * k, 1e-12), 1e11);
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
@@ -140,7 +149,6 @@ export class FlightControls {
   }
 
   update(dt) {
-    if (this.zoomDist == null && Number.isFinite(this.nearest)) this.zoomDist = Math.max(this.nearest, 1e-9);
     const f = this.flight;
     if (f) {
       f.t = Math.min(1, f.t + dt / f.dur);
@@ -168,7 +176,7 @@ export class FlightControls {
       }
       if (mv.lengthSq()) {
         const boost = k.has('ShiftLeft') || k.has('ShiftRight') ? 8 : 1;
-        const speed = Math.max(this.zoomDist, 1e-12) * this.speedFactor * boost;
+        const speed = Math.max(this.zoomDist ?? this.nearest, 1e-12) * this.speedFactor * boost;
         mv.normalize().applyQuaternion(this.quat).multiplyScalar(speed * dt);
         this.position = [this.position[0] + mv.x, this.position[1] + mv.y, this.position[2] + mv.z];
         this.target = null;

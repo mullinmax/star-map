@@ -47,27 +47,9 @@ export function formatBytes(b) {
 const $ = (id) => document.getElementById(id);
 
 export function setupUI() {
-  const settings = JSON.parse(localStorage.getItem('starmap.settings') || 'null') || {
-    starLimit: 8.5, extLimit: 15, exposure: 1, budget: 2_000_000,
-  };
-  const persist = () => localStorage.setItem('starmap.settings', JSON.stringify(settings));
-
-  const bindRange = (id, key, fmt, toVal = (x) => x, fromVal = (x) => x) => {
-    const el = $(id);
-    const out = $(id + '-v');
-    el.value = fromVal(settings[key]);
-    const show = () => (out.textContent = fmt(settings[key]));
-    el.addEventListener('input', () => {
-      settings[key] = toVal(parseFloat(el.value));
-      show();
-      persist();
-    });
-    show();
-  };
-  bindRange('star-limit', 'starLimit', (v) => v.toFixed(1));
-  bindRange('ext-limit', 'extLimit', (v) => v.toFixed(1));
-  bindRange('exposure', 'exposure', (v) => v.toFixed(2) + 'x', (x) => Math.pow(2, x), (v) => Math.log2(v));
-  bindRange('budget', 'budget', (v) => (v / 1e6).toFixed(1) + 'M', (x) => Math.round(x * 1e6), (v) => v / 1e6);
+  // Brightness, depth and point budget are automatic; only the date is a setting.
+  localStorage.removeItem('starmap.settings');
+  const settings = { dateMs: null };
 
   // Date: fixed at page load unless the user picks one. Nothing moves on its own.
   const dateInput = $('date');

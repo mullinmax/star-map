@@ -27,6 +27,7 @@ export class LayerLOD {
     this.visiblePoints = 0;
     this.visibleNodes = 0;
     this.nearest = Infinity;
+    this.pending = 0;
     this.frame = 0;
     const root = this._node('r', meta.root_hash, meta.root_min_absmag ?? -30, meta.count);
     root.pinned = true;
@@ -60,6 +61,7 @@ export class LayerLOD {
     // Best-first expansion (smallest apparent magnitude first).
     const open = [{ node: root, m: -Infinity }];
     let nearest = Infinity;
+    let pending = 0;
     while (open.length) {
       let bi = 0;
       for (let i = 1; i < open.length; i++) if (open[i].m < open[bi].m) bi = i;
@@ -69,6 +71,7 @@ export class LayerLOD {
       node.lastWanted = now;
       if (node.state !== 'loaded') {
         if (node.state === 'new') this._load(node, node.priority);
+        if (node.state === 'loading') pending++;
         continue;
       }
       if (points + node.tile.count > this.budget && node !== root) continue;
@@ -87,6 +90,7 @@ export class LayerLOD {
       }
     }
     if (this.frame % 10 === 0) this.nearest = nearest;
+    this.pending = pending;
 
     // Show wanted, hide the rest, evict stale nodes over budget.
     const wantedSet = new Set(wanted);
