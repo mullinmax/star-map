@@ -3,12 +3,15 @@
 
 import * as THREE from 'three';
 import { COMMON } from './shaders.js';
+import { splitHiLo } from './tiles.js';
 
 const vertexShader = /* glsl */ `
 ${COMMON}
 attribute float absmag;
 attribute float teff;
-uniform vec3 uOffset;
+attribute vec3 posLo;
+uniform vec3 uCamHi;
+uniform vec3 uCamLo;
 uniform float uMagLimit;
 uniform float uExposure;
 uniform float uPixelScale;
@@ -20,7 +23,7 @@ varying float vI;
 varying float vHalo;
 
 void main() {
-  vec3 p = position + uOffset;
+  vec3 p = (position - uCamHi) + (posLo - uCamLo);
   float d = length(p);
   float flux = fluxAt(absmag, d, uMagLimit) * uExposure * uFade;
   flux *= smoothstep(uNearFade * 0.3, uNearFade, d);
@@ -58,7 +61,8 @@ void main() {
 export function createStarMaterial(shared) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uOffset: { value: new THREE.Vector3() },
+      uCamHi: shared.uCamHi,
+      uCamLo: shared.uCamLo,
       uMagLimit: shared.uStarMagLimit,
       uExposure: shared.uExposure,
       uPixelScale: shared.uPixelScale,
@@ -77,7 +81,9 @@ export function createStarMaterial(shared) {
 
 export function buildStarMesh(tile, shared) {
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.BufferAttribute(tile.positions, 3));
+  const { hi, lo } = splitHiLo(tile.positions);
+  g.setAttribute('position', new THREE.BufferAttribute(hi, 3));
+  g.setAttribute('posLo', new THREE.BufferAttribute(lo, 3));
   g.setAttribute('absmag', new THREE.BufferAttribute(tile.absmag, 1));
   g.setAttribute('teff', new THREE.BufferAttribute(tile.teff, 1));
   // Bounds are handled by the LOD manager; skip three's frustum test (offsets move every frame).

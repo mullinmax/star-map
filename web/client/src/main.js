@@ -10,6 +10,7 @@ import { SystemView, estimateRadiusRsun } from './system.js';
 import { keyForPoint, FLAG_HAS_PLANETS } from './tiles.js';
 import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
+import { createGround, earthPosition, observerFrame } from './sky.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
@@ -49,6 +50,9 @@ async function main() {
     uPixelScale: { value: 1 },
     uNearFade: { value: 2e-7 },
     uHide: { value: new THREE.Vector4(0, 0, 0, 999) },
+    // Camera position split into float32 high + low parts (see tiles.splitHiLo).
+    uCamHi: { value: new THREE.Vector3() },
+    uCamLo: { value: new THREE.Vector3() },
   };
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight);
@@ -91,7 +95,7 @@ async function main() {
   controls.lookAt([8178, 0, 0]);
   ui.restoreView(controls);
 
-  let simTime = Date.now();
+  let simTime = ui.simTime();
   const objectCache = new Map();
   async function getObject(layer, key, i) {
     const id = `${layer}/${key}/${i}`;
@@ -145,6 +149,88 @@ async function main() {
     if (e.code === 'KeyH' && e.target.tagName !== 'INPUT') goHome();
   });
 
+  // Sky from here: stand on Earth at the user's location and look south, 25 degrees up.
+  const ground = createGround();
+  scene.add(ground);
+  let observer = null; // {lat, lon, pos}
+  const skyBtn = document.getElementById('sky-btn');
+  function placeObserver() {
+    if (!observer) return;
+    const { zenith, north } = observerFrame(observer.lat, observer.lon, simTime);
+    observer.pos = earthPosition(observer.sun, simTime);
+    const dir = north.clone().negate().multiplyScalar(Math.cos(25 * Math.PI / 180)).addScaledVector(zenith, Math.sin(25 * Math.PI / 180));
+    const m = new THREE.Matrix4().lookAt(new THREE.Vector3(), dir, zenith);
+    controls.flight = null;
+    controls.target = null;
+    controls.position = [...observer.pos];
+    controls.quat.setFromRotationMatrix(m);
+    controls.zoomDist = 2e-8;
+    ground.material.uniforms.uZenith.value.copy(zenith);
+    ground.visible = true;
+    skyBtn.classList.add('active');
+  }
+  function leaveObserver() {
+    observer = null;
+    ground.visible = false;
+    skyBtn.classList.remove('active');
+  }
+  skyBtn.addEventListener('click', () => {
+    if (observer) return leaveObserver();
+    if (!navigator.geolocation) return ui.status('Location is not available in this browser');
+    ui.status('Finding your location...');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        ui.status('');
+        const res = await fetch('/api/search?q=sun').then((r) => r.json()).catch(() => null);
+        const hit = res?.results.find((r) => r.source === 'solar');
+        const sun = hit && (await getObject(hit.layer, hit.node, hit.i));
+        if (!sun) return ui.status('The Sun is missing from the data, so Earth cannot be placed');
+        selected = null;
+        ui.showObject(null);
+        observer = { lat: pos.coords.latitude, lon: pos.coords.longitude, sun };
+        placeObserver();
+      },
+      (err) => {
+        ui.status(`Could not get your location: ${err.message}`);
+        setTimeout(() => ui.status(''), 4000);
+      },
+      { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 },
+    );
+  });
+  ui.onDateChange = () => {
+    simTime = ui.simTime();
+    placeObserver();
+  };
+
+  // Stars currently drawn on screen (in view and above the brightness cut-off).
+  const frustum = new THREE.Frustum();
+  let onScreen = 0;
+  function countOnScreen(cam) {
+    if (!layers.stars) return 0;
+    camera.updateMatrixWorld();
+    frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    const cutoff = shared.uStarMagLimit.value + 2.5 * Math.log10(shared.uExposure.value / 0.015);
+    const v = new THREE.Vector3();
+    const box = new THREE.Box3();
+    let n = 0;
+    for (const node of layers.stars.nodes.values()) {
+      if (!node.mesh || !node.mesh.visible) continue;
+      const c = node.center, h = node.half;
+      box.min.set(c[0] - h - cam[0], c[1] - h - cam[1], c[2] - h - cam[2]);
+      box.max.set(c[0] + h - cam[0], c[1] + h - cam[1], c[2] + h - cam[2]);
+      if (!frustum.intersectsBox(box)) continue;
+      const p = node.tile.positions, mag = node.tile.absmag;
+      for (let i = 0, j = 0; i < mag.length; i++, j += 3) {
+        const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
+        const d2 = x * x + y * y + z * z;
+        if (mag[i] + 2.5 * Math.log10(Math.max(d2, 1e-24) / 100) > cutoff) continue;
+        if (ground.visible && x * ground.material.uniforms.uZenith.value.x + y * ground.material.uniforms.uZenith.value.y + z * ground.material.uniforms.uZenith.value.z < 0) continue;
+        if (frustum.containsPoint(v.set(x, y, z))) n++;
+      }
+    }
+    return n;
+  }
+
   ui.onSearchPick = async (r) => {
     const obj = await getObject(r.layer, r.node, r.i);
     if (obj) select(obj, true);
@@ -166,6 +252,12 @@ async function main() {
 
   function pick(px, py) {
     const cam = controls.position;
+    if (observer && Math.hypot(cam[0] - observer.pos[0], cam[1] - observer.pos[1], cam[2] - observer.pos[2]) > 1e-6) leaveObserver();
+    {
+      const hx = Math.fround(cam[0]), hy = Math.fround(cam[1]), hz = Math.fround(cam[2]);
+      shared.uCamHi.value.set(hx, hy, hz);
+      shared.uCamLo.value.set(cam[0] - hx, cam[1] - hy, cam[2] - hz);
+    }
     const m = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
     const w = innerWidth, h = innerHeight;
     let best = null;
@@ -200,7 +292,6 @@ async function main() {
   function frame(now) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    simTime += dt * 1000 * ui.settings.timeScale;
     shared.uStarMagLimit.value = ui.settings.starLimit;
     shared.uExtMagLimit.value = ui.settings.extLimit;
     shared.uExposure.value = ui.settings.exposure;
@@ -220,6 +311,7 @@ async function main() {
 
     for (const lod of Object.values(layers)) lod.update(cam, now);
     milkyWay.update(cam, camera);
+    if (ground.visible) ground.update(camera);
 
     if (now - systemCheck > 400 && layers.stars) {
       systemCheck = now;
@@ -233,7 +325,7 @@ async function main() {
         if (Math.hypot(o.x - cam[0], o.y - cam[1], o.z - cam[2]) > SYSTEM_RANGE_PC * 2) system.clear();
       }
     }
-    system.update(cam, simTime, shared.uPixelScale.value / renderer.getPixelRatio());
+    system.update(cam, simTime, shared.uPixelScale.value / renderer.getPixelRatio(), !ground.visible);
 
     if (p2p) {
       const starsMeta = meta.layers.stars;
@@ -247,11 +339,14 @@ async function main() {
     for (const l of system.labels(cam, simTime)) labels.push({ ...l, cls: 'planet' });
     ui.drawLabels(labels, camera);
 
-    if (now - lastSlow > 250) {
+    if (now - lastSlow > 500) {
       lastSlow = now;
+      onScreen = countOnScreen(cam);
       ui.hud({
         position: formatDistance(Math.hypot(...cam)),
-        speed: formatDistance(controls.nearest * controls.speedFactor) + '/s',
+        speed: formatDistance((controls.zoomDist ?? controls.nearest) * controls.speedFactor) + '/s',
+        onScreen,
+        customDate: ui.settings.dateMs != null,
         stars: layers.stars?.visiblePoints ?? 0,
         extended: layers.extended?.visiblePoints ?? 0,
         tiles: (layers.stars?.visibleNodes ?? 0) + (layers.extended?.visibleNodes ?? 0),
@@ -266,7 +361,7 @@ async function main() {
       if (selected) {
         ui.scale(Math.hypot(selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]), camera.fov, selected.name);
       } else {
-        ui.scale(controls.nearest, camera.fov, 'nearest object');
+        ui.scale(controls.zoomDist ?? controls.nearest, camera.fov, '');
       }
     }
     requestAnimationFrame(frame);

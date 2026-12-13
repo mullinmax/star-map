@@ -9,7 +9,7 @@ import struct
 
 import numpy as np
 
-MAGIC = b"SMT1"
+MAGIC = b"SMT2"  # v2: absolute float64 positions
 HEADER_SIZE = 240
 KIND_STARS = 0
 KIND_EXTENDED = 1
@@ -39,13 +39,17 @@ def _header(kind: int, level: int, center, half: float, count: int, children: di
     return head + b"".join(hashes)
 
 
+def _positions(xyz) -> bytes:
+    # Absolute float64: float32 offsets lose up to ~1 kpc in the coarse, Gpc-sized tiles.
+    return np.ascontiguousarray(xyz, dtype="<f8").tobytes()
+
+
 def encode_stars(level, center, half, children, xyz, absmag, teff, flags) -> bytes:
     n = len(absmag)
-    rel = (xyz - center).astype(np.float32)
     teff_u16 = np.clip(np.nan_to_num(teff, nan=5800.0), 0, 65535).astype(np.uint16)
     body = b"".join(
         [
-            np.ascontiguousarray(rel).tobytes(),
+            _positions(xyz),
             absmag.astype(np.float32).tobytes(),
             teff_u16.tobytes(),
             flags.astype(np.uint16).tobytes(),
@@ -56,7 +60,6 @@ def encode_stars(level, center, half, children, xyz, absmag, teff, flags) -> byt
 
 def encode_extended(level, center, half, children, xyz, absmag, radius, normal, axis_ratio, teff, kind) -> bytes:
     n = len(absmag)
-    rel = (xyz - center).astype(np.float32)
     nrm = np.zeros((n, 4), dtype=np.int8)
     nrm[:, :3] = np.clip(np.round(np.nan_to_num(normal) * 127.0), -127, 127)
     nrm[:, 3] = np.clip(np.round(np.nan_to_num(axis_ratio, nan=1.0) * 127.0), 0, 127)
@@ -65,7 +68,7 @@ def encode_extended(level, center, half, children, xyz, absmag, radius, normal, 
     kind_u8[:, 0] = kind.astype(np.uint8)
     body = b"".join(
         [
-            np.ascontiguousarray(rel).tobytes(),
+            _positions(xyz),
             absmag.astype(np.float32).tobytes(),
             np.nan_to_num(radius, nan=1.0).astype(np.float32).tobytes(),
             nrm.tobytes(),

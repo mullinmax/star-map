@@ -1,6 +1,8 @@
 // Free flight camera with a double precision position.
 //
-// Speed scales with the distance to the nearest object, so the same keys
+// Scroll zooms; the zoom level (a distance in parsecs) also sets the W A S D
+// speed, so the same keys cross a planetary system or a galaxy cluster in
+// a few seconds.
 // cross a planetary system or a galaxy cluster in a few seconds.
 
 import * as THREE from 'three';
@@ -12,8 +14,9 @@ export class FlightControls {
     this.position = [0, 0, 0]; // parsecs, double precision
     this.quat = new THREE.Quaternion();
     this.keys = new Set();
-    this.speedFactor = 0.6; // fraction of nearest distance per second
+    this.speedFactor = 0.5; // fraction of the zoom distance per second
     this.nearest = 1;
+    this.zoomDist = null; // set on the first frame from the nearest object
     this.target = null; // {pos:[x,y,z], radius}
     this.flight = null;
     this.dragging = false;
@@ -91,21 +94,27 @@ export class FlightControls {
     this.position = [t[0] + rel.x, t[1] + rel.y, t[2] + rel.z];
   }
 
-  // Positive = zoom out.  With a target, distance scales geometrically toward it.
+  // Positive = zoom out.  With a target, distance scales geometrically towards it;
+  // otherwise the camera dollies towards a focus point `zoomDist` ahead.
   zoom(steps) {
     this.flight = null;
+    const k = Math.pow(1.2, steps);
     if (this.target) {
       const t = this.target.pos;
       const rel = [this.position[0] - t[0], this.position[1] - t[1], this.position[2] - t[2]];
       const dist = Math.hypot(...rel);
       const minDist = Math.max(this.target.radius * 1.5, 1e-12);
-      const nd = Math.max(minDist, dist * Math.pow(1.18, steps));
-      const k = nd / Math.max(dist, 1e-30);
-      this.position = [t[0] + rel[0] * k, t[1] + rel[1] * k, t[2] + rel[2] * k];
+      const nd = Math.max(minDist, dist * k);
+      const f = nd / Math.max(dist, 1e-30);
+      this.position = [t[0] + rel[0] * f, t[1] + rel[1] * f, t[2] + rel[2] * f];
+      this.zoomDist = nd;
     } else {
+      const z = this.zoomDist ?? Math.max(this.nearest, 1e-9);
+      const nz = Math.min(Math.max(z * k, 1e-12), 1e11);
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
-      const step = -steps * 0.15 * Math.max(this.nearest, 1e-9);
+      const step = z - nz;
       this.position = [this.position[0] + fwd.x * step, this.position[1] + fwd.y * step, this.position[2] + fwd.z * step];
+      this.zoomDist = nz;
     }
   }
 
@@ -131,6 +140,7 @@ export class FlightControls {
   }
 
   update(dt) {
+    if (this.zoomDist == null && Number.isFinite(this.nearest)) this.zoomDist = Math.max(this.nearest, 1e-9);
     const f = this.flight;
     if (f) {
       f.t = Math.min(1, f.t + dt / f.dur);
@@ -143,6 +153,7 @@ export class FlightControls {
       const dir = [f.start[0] - f.p[0], f.start[1] - f.p[1], f.start[2] - f.p[2]];
       const len = Math.hypot(...dir) || 1;
       this.position = [f.p[0] + (dir[0] / len) * dist, f.p[1] + (dir[1] / len) * dist, f.p[2] + (dir[2] / len) * dist];
+      this.zoomDist = dist;
       if (f.t >= 1) this.flight = null;
     } else {
       const k = this.keys;
@@ -157,7 +168,7 @@ export class FlightControls {
       }
       if (mv.lengthSq()) {
         const boost = k.has('ShiftLeft') || k.has('ShiftRight') ? 8 : 1;
-        const speed = Math.max(this.nearest, 1e-10) * this.speedFactor * boost;
+        const speed = Math.max(this.zoomDist, 1e-12) * this.speedFactor * boost;
         mv.normalize().applyQuaternion(this.quat).multiplyScalar(speed * dt);
         this.position = [this.position[0] + mv.x, this.position[1] + mv.y, this.position[2] + mv.z];
         this.target = null;
