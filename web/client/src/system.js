@@ -90,7 +90,7 @@ export class SystemView {
     // Glow at the exact position; the catalogue sprite (float32, possibly offset) is hidden.
     const glowShared = { ...this.shared, uNearFade: { value: 0 }, uHide: { value: new THREE.Vector4(0, 0, 0, 999) } };
     this.glow = buildStarMesh(
-      { positions: new Float32Array(3), absmag: new Float32Array([obj.absmag]), teff: new Uint16Array([obj.teff || 5772]) },
+      { positions: new Float64Array([obj.x, obj.y, obj.z]), absmag: new Float32Array([obj.absmag]), teff: new Uint16Array([obj.teff || 5772]) },
       glowShared,
     );
     this.glow.material.uniforms.uFade.value = 1;
@@ -148,11 +148,11 @@ export class SystemView {
   }
 
   // Camera relative placement each frame.
-  update(cam, simTimeMs, pixelScale) {
+  update(cam, simTimeMs, pixelScale, showOrbits = true) {
     if (!this.object) return;
+    for (const b of this.bodies) if (b.line) b.line.visible = showOrbits;
     const o = this.object;
     this.group.position.set(o.x - cam[0], o.y - cam[1], o.z - cam[2]);
-    this.glow.material.uniforms.uOffset.value.copy(this.group.position);
     this.shared.uHide.value.set(o.x - cam[0], o.y - cam[1], o.z - cam[2], o.absmag);
     for (const b of this.bodies) {
       if (b.planet) b.mesh.position.copy(keplerPosition(b.planet, simTimeMs).multiplyScalar(PC_PER_AU));

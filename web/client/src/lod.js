@@ -99,9 +99,6 @@ export class LayerLOD {
         n.fade = Math.min(1, n.fade + 0.05);
         visible += n.tile.count;
         n.mesh.material.uniforms.uFade.value = n.fade;
-        n.mesh.material.uniforms.uOffset.value.set(
-          n.center[0] - cam[0], n.center[1] - cam[1], n.center[2] - cam[2],
-        );
       } else {
         n.fade = 0;
       }
@@ -118,7 +115,7 @@ export class LayerLOD {
 
   _nearestIn(node, cam, best) {
     const p = node.tile.positions;
-    const cx = node.center[0] - cam[0], cy = node.center[1] - cam[1], cz = node.center[2] - cam[2];
+    const cx = -cam[0], cy = -cam[1], cz = -cam[2];
     let b2 = best * best;
     for (let i = 0; i < p.length; i += 3) {
       const x = p[i] + cx, y = p[i + 1] + cy, z = p[i + 2] + cz;
@@ -193,7 +190,7 @@ export class LayerLOD {
     for (const n of this.nodes.values()) {
       if (!n.tile || !n.tile.count || distToBox(cam, n.center, n.half) > maxDist) continue;
       const p = n.tile.positions;
-      const cx = n.center[0] - cam[0], cy = n.center[1] - cam[1], cz = n.center[2] - cam[2];
+      const cx = -cam[0], cy = -cam[1], cz = -cam[2];
       for (let i = 0, j = 0; j < p.length; i++, j += 3) {
         const x = p[j] + cx, y = p[j + 1] + cy, z = p[j + 2] + cz;
         const d2 = x * x + y * y + z * z;
@@ -211,7 +208,7 @@ export class LayerLOD {
     for (const n of this.nodes.values()) {
       if (!n.mesh || !n.mesh.visible) continue;
       const p = n.tile.positions;
-      const cx = n.center[0] - cam[0], cy = n.center[1] - cam[1], cz = n.center[2] - cam[2];
+      const cx = -cam[0], cy = -cam[1], cz = -cam[2];
       for (let i = 0, j = 0; j < p.length; i++, j += 3) {
         yield { node: n, i, x: p[j] + cx, y: p[j + 1] + cy, z: p[j + 2] + cz, absmag: n.tile.absmag[i] };
       }

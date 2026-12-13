@@ -17,6 +17,26 @@ export function formatDistance(pc) {
   return `${(pc / 1e9).toPrecision(3)} Gpc`;
 }
 
+const SCALE_UNITS = [
+  ['km', 1 / 3.0856775814913673e13],
+  ['AU', PC_PER_AU],
+  ['ly', 1 / LY_PER_PC],
+  ['kpc', 1e3],
+  ['Mpc', 1e6],
+  ['Gpc', 1e9],
+];
+
+// Pick a round length (1, 2 or 5 x 10^n in a sensible unit) close to `targetPc`.
+export function niceLength(targetPc) {
+  let unit = SCALE_UNITS[0];
+  for (const u of SCALE_UNITS) if (targetPc >= u[1] * 0.5) unit = u;
+  const v = targetPc / unit[1];
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const m = v / p;
+  const nice = (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
+  return { pc: nice * unit[1], label: `${Number(nice.toPrecision(3)).toLocaleString()} ${unit[0]}` };
+}
+
 export function formatBytes(b) {
   if (b < 1024) return `${b} B`;
   if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
@@ -24,15 +44,11 @@ export function formatBytes(b) {
   return `${(b / 1073741824).toFixed(2)} GB`;
 }
 
-const TIME_SCALES = [
-  ['Paused', 0], ['Real time', 1], ['1 hour/s', 3600], ['1 day/s', 86400], ['1 month/s', 2629800], ['1 year/s', 31557600],
-];
-
 const $ = (id) => document.getElementById(id);
 
 export function setupUI() {
   const settings = JSON.parse(localStorage.getItem('starmap.settings') || 'null') || {
-    starLimit: 8.5, extLimit: 15, exposure: 1, timeScale: 86400, budget: 2_000_000,
+    starLimit: 8.5, extLimit: 15, exposure: 1, budget: 2_000_000,
   };
   const persist = () => localStorage.setItem('starmap.settings', JSON.stringify(settings));
 
@@ -53,24 +69,46 @@ export function setupUI() {
   bindRange('exposure', 'exposure', (v) => v.toFixed(2) + 'x', (x) => Math.pow(2, x), (v) => Math.log2(v));
   bindRange('budget', 'budget', (v) => (v / 1e6).toFixed(1) + 'M', (x) => Math.round(x * 1e6), (v) => v / 1e6);
 
-  const ts = $('time-scale');
-  for (const [label, val] of TIME_SCALES) {
-    const o = document.createElement('option');
-    o.value = val;
-    o.textContent = label;
-    ts.appendChild(o);
-  }
-  ts.value = settings.timeScale;
-  ts.addEventListener('change', () => {
-    settings.timeScale = parseFloat(ts.value);
-    persist();
+  // Date: fixed at page load unless the user picks one. Nothing moves on its own.
+  const dateInput = $('date');
+  settings.dateMs = null;
+  const showDate = () => {
+    const ms = settings.dateMs ?? ui.loadTime;
+    const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60000);
+    dateInput.value = d.toISOString().slice(0, 16);
+    $('date-v').textContent = settings.dateMs == null ? 'now' : '';
+  };
+  dateInput.addEventListener('change', () => {
+    const ms = new Date(dateInput.value).getTime();
+    if (Number.isFinite(ms)) settings.dateMs = ms;
+    showDate();
+    ui.onDateChange?.();
+  });
+  $('date-now').addEventListener('click', () => {
+    settings.dateMs = null;
+    ui.loadTime = Date.now();
+    showDate();
+    ui.onDateChange?.();
   });
   $('settings-toggle').addEventListener('click', () => $('settings').classList.toggle('open'));
   $('help-toggle').addEventListener('click', () => $('help').classList.toggle('open'));
 
   const ui = {
     settings,
+    loadTime: Date.now(),
+    simTime() {
+      return settings.dateMs ?? ui.loadTime;
+    },
     onSearchPick: null,
+    scale(depthPc, fovDeg, refName) {
+      const pxPerRad = innerHeight / 2 / Math.tan((fovDeg * Math.PI) / 360);
+      const pcPerPx = depthPc / pxPerRad;
+      if (!Number.isFinite(pcPerPx) || pcPerPx <= 0) return;
+      const n = niceLength(pcPerPx * 140);
+      $('scale-bar').style.width = `${(n.pc / pcPerPx).toFixed(0)}px`;
+      $('scale-label').textContent = n.label;
+      $('scale-ref').textContent = refName ? `at ${refName}, ${formatDistance(depthPc)} away` : `at zoom distance ${formatDistance(depthPc)}`;
+    },
     status(msg) {
       $('status').textContent = msg;
       $('status').style.display = msg ? 'block' : 'none';
@@ -79,9 +117,8 @@ export function setupUI() {
       $('hud').innerHTML =
         `<div><b>${h.position}</b> from the Sun</div>` +
         `<div>speed ${h.speed}${h.system ? ` &middot; near ${escapeHtml(h.system)}` : ''}</div>` +
-        `<div>${h.stars.toLocaleString()} stars &middot; ${h.extended.toLocaleString()} deep sky &middot; ${h.tiles} tiles</div>` +
-        `<div>server ${h.server} &middot; peers ${h.peersBytes} (${h.peers} connected, shared ${h.served})</div>` +
-        `<div>${new Date(h.simTime).toISOString().slice(0, 16).replace('T', ' ')} UTC</div>`;
+        `<div><b>${h.onScreen.toLocaleString()}</b> stars on screen &middot; ${h.stars.toLocaleString()} loaded &middot; ${h.extended.toLocaleString()} deep sky &middot; ${h.tiles} tiles</div>` +
+        (h.customDate ? `<div>${new Date(h.simTime).toISOString().slice(0, 16).replace('T', ' ')} UTC</div>` : '');
     },
     showObject(obj, extra = {}) {
       const el = $('info');
@@ -173,6 +210,7 @@ export function setupUI() {
       input.blur();
     }
   });
+  queueMicrotask(showDate);
   return ui;
 }
 

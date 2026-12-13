@@ -109,10 +109,13 @@ from the ESA archive. Raise `STARMAP_GAIA_MAG_LIMIT` gradually.
 ## Controls
 
 Drag to look, `W A S D` to move, `R F` up and down, `Q E` roll, `Shift` to boost.
-Scroll zooms (towards the selection if there is one); right drag orbits the
-selection. Click to select, double click or search to fly there. Speed adapts to
-the nearest object, so the same keys work from a planetary system to galaxy
-clusters. Close to a star with known planets, its system appears with orbits.
+Scroll zooms (towards the selection if there is one), and movement speed follows
+the zoom level, so the same keys work from a planetary system to galaxy clusters.
+Right drag orbits the selection. Click to select, double click or search to fly
+there. `Home` (or `H`) returns to the Sun. `Sky from here` uses your location to
+show the night sky from where you stand, with the ground below the horizon.
+Nothing moves on its own; pick a date in Settings to see the planets and sky at
+another time. Close to a star with known planets, its system appears with orbits.
 The URL keeps your position, so you can share a view.
 
 ## Development

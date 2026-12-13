@@ -1,4 +1,4 @@
-# Tile format (SMT1)
+# Tile format (SMT2)
 
 A tile is one octree node: a cube of space holding up to `capacity` objects
 (default 8192), sorted brightest first. Tiles are immutable within a build and
@@ -20,7 +20,7 @@ Coordinates are galactic cartesian parsecs centred on the Sun:
 
 | Offset | Type | Field |
 |---|---|---|
-| 0 | 4 bytes | magic `SMT1` |
+| 0 | 4 bytes | magic `SMT2` |
 | 4 | u8 | layer kind (0 = stars, 1 = extended) |
 | 5 | u8 | level (key length minus 1) |
 | 6 | u8 | child mask (bit d set = child d exists) |
@@ -40,22 +40,26 @@ object would be invisible from the camera without downloading them.
 
 ## Body (structure of arrays, n objects)
 
-Positions are float32 offsets from the cube centre.
+Positions are absolute float64 galactic coordinates. (Version 1 used float32
+offsets from the cube centre, which in the coarse tiles of the extended layer,
+billions of parsecs across, put objects up to ~1 kpc off and snapped them to a
+visible lattice.) The client splits each coordinate into a high and a low
+float32 and renders relative to the camera, so precision holds at every scale.
 
-Stars (20 bytes per object):
+Stars (32 bytes per object):
 
 | Array | Type |
 |---|---|
-| position | 3n x f32 |
+| position | 3n x f64 |
 | absolute magnitude (V) | n x f32 |
 | effective temperature, K | n x u16 |
 | flags (1 = has planets, 2 = proper name) | n x u16 |
 
-Extended objects (28 bytes per object):
+Extended objects (40 bytes per object):
 
 | Array | Type |
 |---|---|
-| position | 3n x f32 |
+| position | 3n x f64 |
 | absolute magnitude | n x f32 |
 | radius, pc | n x f32 |
 | disc normal x, y, z and axis ratio, each /127 | 4n x i8 |

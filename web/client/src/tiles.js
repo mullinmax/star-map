@@ -7,7 +7,7 @@ export const KIND_EXTENDED = 1;
 export const FLAG_HAS_PLANETS = 1;
 export const FLAG_NAMED = 2;
 
-const MAGIC = 0x31544d53; // "SMT1" little endian
+const MAGIC = 0x32544d53; // "SMT2" little endian
 
 export function decodeHeader(buf) {
   const dv = new DataView(buf);
@@ -41,12 +41,12 @@ export function decodeTile(buf) {
     return arr;
   };
   if (h.kind === KIND_STARS) {
-    h.positions = take(Float32Array, 3 * n);
+    h.positions = take(Float64Array, 3 * n);
     h.absmag = take(Float32Array, n);
     h.teff = take(Uint16Array, n);
     h.flags = take(Uint16Array, n);
   } else {
-    h.positions = take(Float32Array, 3 * n);
+    h.positions = take(Float64Array, 3 * n);
     h.absmag = take(Float32Array, n);
     h.radius = take(Float32Array, n);
     h.normal = take(Int8Array, 4 * n); // nx, ny, nz, axisRatio (all /127)
@@ -54,6 +54,18 @@ export function decodeTile(buf) {
     h.kind = take(Uint8Array, 2 * n); // kind, padding
   }
   return h;
+}
+
+// Split absolute float64 coordinates into high and low float32 parts so the GPU
+// can compute camera relative positions without losing precision at any scale.
+export function splitHiLo(f64) {
+  const hi = new Float32Array(f64.length);
+  const lo = new Float32Array(f64.length);
+  for (let i = 0; i < f64.length; i++) {
+    hi[i] = f64[i];
+    lo[i] = f64[i] - hi[i];
+  }
+  return { hi, lo };
 }
 
 export function hex(bytes) {

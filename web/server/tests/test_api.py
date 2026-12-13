@@ -45,7 +45,7 @@ def test_meta_tiles_objects_search(client):
     b = meta["build"]
     assert meta["layers"]["stars"]["count"] == 801
     r = client.get(f"/api/{b}/tile/stars/r")
-    assert r.status_code == 200 and r.content[:4] == b"SMT1"
+    assert r.status_code == 200 and r.content[:4] == b"SMT2"
     assert "immutable" in r.headers["cache-control"]
     res = client.get("/api/search", params={"q": "veg"}).json()["results"]
     assert res and res[0]["name"] == "Vega"

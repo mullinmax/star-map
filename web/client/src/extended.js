@@ -4,6 +4,7 @@
 
 import * as THREE from 'three';
 import { COMMON } from './shaders.js';
+import { splitHiLo } from './tiles.js';
 
 export const KIND = {
   ELLIPTICAL: 0, LENTICULAR: 1, SPIRAL: 2, BARRED: 3, IRREGULAR: 4, GALAXY: 5, MILKY_WAY: 6,
@@ -20,13 +21,15 @@ export const KIND_LABEL = {
 const vertexShader = /* glsl */ `
 ${COMMON}
 attribute vec3 iPos;
+attribute vec3 iPosLo;
 attribute float iAbsmag;
 attribute float iRadius;
 attribute vec4 iNormal;
 attribute float iTeff;
 attribute float iKind;
 attribute float iSeed;
-uniform vec3 uOffset;
+uniform vec3 uCamHi;
+uniform vec3 uCamLo;
 uniform float uMagLimit;
 uniform float uExposure;
 uniform float uPixelScale;
@@ -41,7 +44,7 @@ varying vec3 vColor;
 void main() {
   vKind = iKind;
   vSeed = iSeed;
-  vec3 c = iPos + uOffset;
+  vec3 c = (iPos - uCamHi) + (iPosLo - uCamLo);
   float d = length(c);
   float flux = fluxAt(iAbsmag, d, uMagLimit) * uExposure * uFade;
   float rpx = iRadius / max(d, 1e-9) * uPixelScale;
@@ -169,7 +172,9 @@ export function buildExtendedMesh(tile, shared) {
   const n = tile.count;
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(cornerGeometry(), 3));
-  g.setAttribute('iPos', new THREE.InstancedBufferAttribute(tile.positions, 3));
+  const { hi, lo } = splitHiLo(tile.positions);
+  g.setAttribute('iPos', new THREE.InstancedBufferAttribute(hi, 3));
+  g.setAttribute('iPosLo', new THREE.InstancedBufferAttribute(lo, 3));
   g.setAttribute('iAbsmag', new THREE.InstancedBufferAttribute(tile.absmag, 1));
   g.setAttribute('iRadius', new THREE.InstancedBufferAttribute(tile.radius, 1));
   g.setAttribute('iNormal', new THREE.InstancedBufferAttribute(tile.normal, 4, true));
@@ -185,7 +190,8 @@ export function buildExtendedMesh(tile, shared) {
   g.instanceCount = n;
   const mat = new THREE.ShaderMaterial({
     uniforms: {
-      uOffset: { value: new THREE.Vector3() },
+      uCamHi: shared.uCamHi,
+      uCamLo: shared.uCamLo,
       uMagLimit: shared.uExtMagLimit,
       uExposure: shared.uExposure,
       uPixelScale: shared.uPixelScale,

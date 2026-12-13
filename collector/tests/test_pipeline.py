@@ -60,11 +60,11 @@ def test_tile_roundtrip():
         xyz, np.array([1.0, 2.0], np.float32), np.array([5800.0, np.nan]), np.array([1, 0]),
     )
     h = tiles.decode_header(raw)
-    assert h["magic"] == b"SMT1" and h["count"] == 2 and h["child_mask"] == 8
+    assert h["magic"] == b"SMT2" and h["count"] == 2 and h["child_mask"] == 8
     assert h["child_count"][3] == 10 and h["child_hash"][3] == b"x" * 16
-    assert len(raw) == tiles.HEADER_SIZE + 2 * 20
-    pos = np.frombuffer(raw, np.float32, 6, tiles.HEADER_SIZE).reshape(2, 3)
-    assert np.allclose(pos + 0.5, xyz)
+    assert len(raw) == tiles.HEADER_SIZE + 2 * 32
+    pos = np.frombuffer(raw, "<f8", 6, tiles.HEADER_SIZE).reshape(2, 3)
+    assert np.array_equal(pos, xyz)
 
 
 def _stars(ra, dec, dist, absmag, source, names):
