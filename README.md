@@ -92,19 +92,33 @@ Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
 | `PUID` / `PGID` | `555` | User and group that own the data. The container starts as root, chowns `/data` to them, then drops privileges. Set to your host user's ids when bind mounting a folder |
 | `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
 | `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
-| `STARMAP_GAIA_CHUNKS` | auto | Number of sky chunks (async TAP jobs) |
+| `STARMAP_GAIA_CHUNKS` | auto | Sky chunks (async TAP jobs) per magnitude band |
+| `STARMAP_GAIA_PARALLEL` | `2` | Gaia TAP jobs running at once |
+| `STARMAP_BUILD_EVERY_HOURS` | `24` | During a long Gaia download, publish an intermediate build after a finished magnitude band when the live build is older than this. 0 builds only at the end |
 | `STARMAP_SCHEDULE_HOURS` | `0` (compose: `168`) | Rerun the pipeline every N hours; 0 runs once |
-| `STARMAP_REFRESH_DAYS` | `30` | Refetch a source when its staged copy is older |
+| `STARMAP_REFRESH_DAYS` | `30` | Refetch the exoplanet archive (the only source that changes) when its staged copy is older |
 | `STARMAP_NODE_CAPACITY` | `8192` | Objects per tile |
 | `STARMAP_SHARD_MAX` | `2000000` | Objects per SQLite shard |
 | `STARMAP_KEEP_BUILDS` | `2` | Finished builds kept on disk |
 
-Commands: `run` (fetch stale sources then build, default), `fetch`, `build`,
-with `--force` to refetch everything.
+Commands: `run` (fetch what is needed, then build if anything changed; default),
+`fetch`, `build`, with `--force` to refetch every source and rebuild.
 
-Gaia downloads are chunked by sky region and resume where they stopped. Going
-to the full catalogue means hundreds of GB of staging data and a long download
-from the ESA archive. Raise `STARMAP_GAIA_MAG_LIMIT` gradually.
+What gets downloaded when:
+
+* Fixed releases (Gaia DR3, HYG, OpenNGC, GLADE+) are downloaded once and never
+  again on a schedule. They are only refetched when their settings change.
+* The exoplanet archive is small and grows weekly, so it is refreshed every
+  `STARMAP_REFRESH_DAYS`.
+* A scheduled run where nothing changed skips the rebuild.
+
+Gaia is fetched in whole-magnitude bands (G 3 to 12, 12 to 13, 13 to 14, ...),
+each split into sky chunks that resume where they stopped. Raising
+`STARMAP_GAIA_MAG_LIMIT` only downloads the new fainter bands, and lowering it
+deletes the bands past the limit. The change is picked up on the next run, so
+restart the collector after editing it. The full catalogue (G 21) is about 1.8
+billion stars: thousands of TAP jobs, days of downloading and well over 100 GB
+of staging data. To download Gaia again from scratch, delete `staging/gaia`.
 
 ## Controls
 

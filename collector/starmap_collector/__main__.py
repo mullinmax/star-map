@@ -1,6 +1,6 @@
 """star-map collector.
 
-    python -m starmap_collector run      # fetch stale sources, then build (default)
+    python -m starmap_collector run      # fetch what changed, then build if needed (default)
     python -m starmap_collector fetch    # only fetch
     python -m starmap_collector build    # only build from staged data
 """
@@ -15,7 +15,7 @@ import time
 import traceback
 
 from . import sources
-from .build import build
+from .build import build, build_age_hours
 from .config import Config
 from .net import session
 from .schema import Staging
@@ -23,20 +23,49 @@ from .schema import Staging
 log = logging.getLogger("starmap_collector")
 
 
-def fetch_all(cfg: Config, force: bool = False) -> dict:
+def needs_fetch(cfg: Config, name: str, mod, st: Staging, force: bool = False) -> str | None:
+    """Why a source should be fetched now, or None to keep the staged copy."""
+    if force:
+        return "forced"
+    if not st.exists():
+        return "not staged yet"
+    sig_fn = getattr(mod, "signature", None)
+    if sig_fn is not None:
+        sig = sig_fn(cfg)
+        if st.info().get("signature") != sig:
+            return "settings changed"
+    if not getattr(mod, "STATIC", True) and st.age_days() >= cfg.refresh_days:
+        return f"staged {st.age_days():.1f} days ago"
+    return None
+
+
+def fetch_all(cfg: Config, force: bool = False, on_progress=None) -> dict:
+    """Fetch every source that needs it.
+
+    ``on_progress`` is called after each finished Gaia magnitude band, so a long
+    download can publish intermediate builds.
+    """
     sess = session()
     results = {}
     for name in cfg.sources:
         st = Staging(cfg.staging_dir, name)
-        if not force and st.exists() and st.age_days() < cfg.refresh_days:
-            log.info("%s: staged %.1f days ago, skipping", name, st.age_days())
-            continue
-        log.info("%s: fetching", name)
-        t0 = time.time()
         try:
             mod = sources.get(name)
-            info = mod.fetch(cfg, st, sess) or {}
+        except KeyError as exc:
+            log.error("%s", exc)
+            continue
+        reason = needs_fetch(cfg, name, mod, st, force)
+        if reason is None:
+            log.info("%s: staged copy is current, skipping", name)
+            continue
+        log.info("%s: fetching (%s)", name, reason)
+        t0 = time.time()
+        try:
+            kwargs = {"on_band": on_progress} if on_progress and getattr(mod, "PROGRESSIVE", False) else {}
+            info = mod.fetch(cfg, st, sess, **kwargs) or {}
             info["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            if hasattr(mod, "signature"):
+                info["signature"] = mod.signature(cfg)
             st.mark_complete(info)
             results[name] = info
             log.info("%s: done in %.0fs %s", name, time.time() - t0, info)
@@ -45,6 +74,26 @@ def fetch_all(cfg: Config, force: bool = False) -> dict:
             log.debug(traceback.format_exc())
             results[name] = {"error": str(exc)}
     return results
+
+
+def progressive_builder(cfg: Config):
+    """Return a callback that rebuilds mid-download when the live build is old enough."""
+    if cfg.build_every_hours <= 0:
+        return None
+
+    def on_band(lo, hi):
+        age_h = build_age_hours(cfg)
+        if age_h < cfg.build_every_hours:
+            log.info("gaia G %g to %g staged; live build is %.1f h old, not rebuilding yet", lo, hi, age_h)
+            return
+        log.info("gaia G %g to %g staged; publishing an intermediate build", lo, hi)
+        try:
+            build(cfg)
+        except Exception as exc:
+            log.error("intermediate build failed: %s", exc)
+            log.debug(traceback.format_exc())
+
+    return on_band
 
 
 def drop_privileges(data_dir) -> None:
@@ -76,7 +125,7 @@ def drop_privileges(data_dir) -> None:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="starmap-collector")
     p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build"])
-    p.add_argument("--force", action="store_true", help="refetch sources even if staged data is fresh")
+    p.add_argument("--force", action="store_true", help="refetch every source (Gaia keeps staged bands) and rebuild")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
     logging.basicConfig(
@@ -89,9 +138,10 @@ def main(argv=None) -> int:
 
     while True:
         if args.command in ("run", "fetch"):
-            fetch_all(cfg, force=args.force)
+            on_progress = progressive_builder(cfg) if args.command == "run" else None
+            fetch_all(cfg, force=args.force, on_progress=on_progress)
         if args.command in ("run", "build"):
-            build(cfg)
+            build(cfg, force=args.force or args.command == "build")
         if cfg.schedule_hours <= 0:
             return 0
         log.info("sleeping %.1f hours until the next run", cfg.schedule_hours)

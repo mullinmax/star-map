@@ -1,0 +1,144 @@
+"""Refetch policy: settings changes, incremental Gaia magnitude bands, skipped rebuilds."""
+
+import numpy as np
+import pandas as pd
+
+from starmap_collector import __main__ as cli
+from starmap_collector import sources
+from starmap_collector.build import build
+from starmap_collector.config import Config
+from starmap_collector.schema import Staging
+from starmap_collector.sources import gaia
+
+
+def _fake_raw(query: str) -> pd.DataFrame:
+    """A tiny Gaia answer whose magnitudes sit inside the queried band."""
+    import re
+
+    bright = float(re.search(r"phot_g_mean_mag >= ([\d.]+)", query).group(1))
+    lo = int(re.search(r"source_id >= (\d+)", query).group(1))
+    n = 3
+    return pd.DataFrame(
+        {"source_id": np.arange(lo, lo + n), "ra": np.linspace(1, 300, n), "dec": np.linspace(-60, 60, n),
+         "phot_g_mean_mag": np.full(n, bright + 0.5), "bp_rp": np.full(n, 0.8), "parallax": np.full(n, 10.0),
+         "parallax_over_error": np.full(n, 50.0), "r_med_geo": np.full(n, 100.0),
+         "r_med_photogeo": np.full(n, 100.0), "teff_gspphot": np.full(n, 5800.0), "radius_gspphot": np.full(n, 1.0)}
+    )
+
+
+def _setup(tmp_path, monkeypatch, limit):
+    monkeypatch.setenv("STARMAP_DATA", str(tmp_path))
+    monkeypatch.setenv("STARMAP_SOURCES", "solar,gaia")
+    monkeypatch.setenv("STARMAP_GAIA_MAG_LIMIT", str(limit))
+    monkeypatch.setenv("STARMAP_GAIA_CHUNKS", "2")
+    monkeypatch.setenv("STARMAP_GAIA_PARALLEL", "1")
+    queries = []
+
+    def run_async(self, q):
+        queries.append(q)
+        return _fake_raw(q)
+
+    monkeypatch.setattr(gaia.Tap, "run_async", run_async)
+    return Config(), queries
+
+
+def test_band_edges():
+    assert gaia.band_edges(3, 12) == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert gaia.band_edges(12, 14.5) == [12, 13, 14, 14.5]
+    assert gaia.band_edges(12.5, 13) == [12.5, 13]
+
+
+def test_raising_the_limit_only_fetches_new_bands(tmp_path, monkeypatch):
+    cfg, queries = _setup(tmp_path, monkeypatch, 5)
+    cli.fetch_all(cfg)
+    assert len(queries) == 2 * 2  # bands 3-4, 4-5, two chunks each
+    queries.clear()
+
+    cli.fetch_all(cfg)  # nothing changed: Gaia is a fixed release, no refetch
+    assert queries == []
+
+    cfg, queries = _setup(tmp_path, monkeypatch, 7)
+    cli.fetch_all(cfg)
+    assert len(queries) == 2 * 2  # only bands 5-6 and 6-7
+    assert all("phot_g_mean_mag >= 5" in q or "phot_g_mean_mag >= 6" in q for q in queries)
+    st = Staging(cfg.staging_dir, "gaia")
+    assert len(gaia.staged_parts(st)) == 8
+
+    # Lowering the limit drops the faint bands without downloading anything.
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    cli.fetch_all(cfg)
+    assert queries == []
+    assert len(gaia.staged_parts(st)) == 2
+    assert len(list(st.dir.glob("stars-*.parquet"))) == 2
+
+
+def test_legacy_chunks_are_kept(tmp_path, monkeypatch):
+    cfg, queries = _setup(tmp_path, monkeypatch, 13)
+    st = Staging(cfg.staging_dir, "gaia")
+    for i in range(3):  # what the previous version left behind for G 3 to 12
+        st.write("stars", gaia.normalise_chunk(_fake_raw(f"source_id >= {i * 10} phot_g_mean_mag >= 3")), part=i)
+    (st.dir / "_signature").write_text("3.0-12.0-3")
+    st.mark_complete({"chunks": 3})
+    cli.fetch_all(cfg)
+    assert len(queries) == 2 and all("phot_g_mean_mag >= 12" in q for q in queries)
+    assert len(gaia.staged_parts(st)) == 5
+    assert not (st.dir / "_signature").exists()
+
+
+def test_failed_band_resumes(tmp_path, monkeypatch):
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    calls = {"n": 0}
+
+    def flaky(self, q):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("archive hiccup")
+        queries.append(q)
+        return _fake_raw(q)
+
+    monkeypatch.setattr(gaia.Tap, "run_async", flaky)
+    res = cli.fetch_all(cfg)
+    assert "error" in res["gaia"]
+    st = Staging(cfg.staging_dir, "gaia")
+    assert gaia.staged_parts(st) == []  # half a band is never used by a build
+    cli.fetch_all(cfg)
+    assert len(queries) == 2  # one chunk before the failure, the missing one after
+    assert len(gaia.staged_parts(st)) == 2
+
+
+def test_static_and_refreshing_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARMAP_DATA", str(tmp_path))
+    monkeypatch.setenv("STARMAP_REFRESH_DAYS", "7")
+    cfg = Config()
+    st = Staging(cfg.staging_dir, "exoplanets")
+    st.mark_complete({})
+    exo = sources.get("exoplanets")
+    assert cli.needs_fetch(cfg, "exoplanets", exo, st) is None
+    monkeypatch.setattr(Staging, "age_days", lambda self: 8.0)
+    assert cli.needs_fetch(cfg, "exoplanets", exo, st)
+    hyg = sources.get("hyg")
+    st2 = Staging(cfg.staging_dir, "hyg")
+    st2.mark_complete({})
+    assert cli.needs_fetch(cfg, "hyg", hyg, st2) is None  # a fixed catalogue never expires
+    solar = sources.get("solar")
+    st3 = Staging(cfg.staging_dir, "solar")
+    st3.mark_complete({})  # no signature recorded: restage once
+    assert cli.needs_fetch(cfg, "solar", solar, st3) == "settings changed"
+
+
+def test_unchanged_staging_skips_rebuild(tmp_path, monkeypatch):
+    cfg, _ = _setup(tmp_path, monkeypatch, 4)
+    cli.fetch_all(cfg)
+    first = build(cfg)
+    assert build(cfg) == first
+    assert build(cfg, force=True) != first
+
+
+def test_progressive_build_after_band(tmp_path, monkeypatch):
+    cfg, _ = _setup(tmp_path, monkeypatch, 5)
+    monkeypatch.setenv("STARMAP_BUILD_EVERY_HOURS", "0.0001")
+    cfg = Config()
+    built = []
+    monkeypatch.setattr(cli, "build", lambda c, force=False: built.append(1))
+    cli.fetch_all(cfg, on_progress=cli.progressive_builder(cfg))
+    assert len(built) == 2  # no live build yet, so each finished band publishes one

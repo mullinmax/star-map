@@ -28,7 +28,8 @@ class Config:
     data_dir: Path = field(default_factory=lambda: Path(_env("STARMAP_DATA", "/data")))
     sources: list[str] = field(default_factory=lambda: _list("STARMAP_SOURCES", DEFAULT_SOURCES))
 
-    # Refetch a source when its staged data is older than this many days.
+    # Refetch sources that change over time (the exoplanet archive) when older than this.
+    # Fixed releases (Gaia DR3, HYG, OpenNGC, GLADE+) are only refetched when their settings change.
     refresh_days: float = field(default_factory=lambda: float(_env("STARMAP_REFRESH_DAYS", "30")))
     # 0 = run once and exit; otherwise rerun the whole pipeline every N hours.
     schedule_hours: float = field(default_factory=lambda: float(_env("STARMAP_SCHEDULE_HOURS", "0")))
@@ -38,6 +39,11 @@ class Config:
     gaia_bright_limit: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_BRIGHT_LIMIT", "3")))
     # Number of sky chunks for Gaia queries.  0 = choose from the magnitude limit.
     gaia_chunks: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_CHUNKS", "0")))
+    # Gaia async TAP jobs to run at once.
+    gaia_parallel: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_PARALLEL", "2")))
+    # During a long Gaia download, publish an intermediate build after each finished
+    # magnitude band if the live build is older than this many hours.  0 = only build at the end.
+    build_every_hours: float = field(default_factory=lambda: float(_env("STARMAP_BUILD_EVERY_HOURS", "24")))
     gaia_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_TAP", "https://gea.esac.esa.int/tap-server/tap")
     )
