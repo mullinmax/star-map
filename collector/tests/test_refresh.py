@@ -34,7 +34,7 @@ def _setup(tmp_path, monkeypatch, limit):
     monkeypatch.setenv("STARMAP_GAIA_PARALLEL", "1")
     queries = []
 
-    def run_async(self, q):
+    def run_async(self, q, maxrec=None):
         queries.append(q)
         return _fake_raw(q)
 
@@ -89,7 +89,7 @@ def test_failed_band_resumes(tmp_path, monkeypatch):
     cfg, queries = _setup(tmp_path, monkeypatch, 4)
     calls = {"n": 0}
 
-    def flaky(self, q):
+    def flaky(self, q, maxrec=None):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("archive hiccup")
@@ -142,3 +142,53 @@ def test_progressive_build_after_band(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "build", lambda c, force=False: built.append(1))
     cli.fetch_all(cfg, on_progress=cli.progressive_builder(cfg))
     assert len(built) == 2  # no live build yet, so each finished band publishes one
+
+
+def test_row_capped_answers_are_split(tmp_path, monkeypatch):
+    """A server that stops at 1,000 rows: chunks are split until every answer is complete."""
+    import re
+
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    gaia._seen_cap["rows"] = 0
+    per_id = 1e-3 * 2 / (gaia.HEALPIX12_PIXELS * gaia.SOURCE_ID_PER_PIXEL)  # stars per source_id unit
+    total = 4000
+
+    def capped(self, q, maxrec=None):
+        queries.append(q)
+        lo = int(re.search(r"source_id >= (\d+)", q).group(1))
+        hi = int(re.search(r"source_id < (\d+)", q).group(1))
+        span = gaia.HEALPIX12_PIXELS * gaia.SOURCE_ID_PER_PIXEL
+        ids = np.arange(int(lo / span * total), int(hi / span * total))
+        n = min(len(ids), 1000)
+        df = _fake_raw(f"source_id >= 0 phot_g_mean_mag >= 3")
+        df = df.loc[np.zeros(n, dtype=int)].reset_index(drop=True)
+        df["source_id"] = ids[:n]
+        return df
+
+    monkeypatch.setattr(gaia.Tap, "run_async", capped)
+    cli.fetch_all(cfg)
+    st = Staging(cfg.staging_dir, "gaia")
+    staged = pd.concat([pd.read_parquet(p) for p in gaia.staged_parts(st)])
+    assert len(staged) == total and staged["source_id"].is_unique
+    gaia._seen_cap["rows"] = 0
+
+
+def test_old_capped_chunks_are_refetched(tmp_path, monkeypatch):
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    cli.fetch_all(cfg)
+    st = Staging(cfg.staging_dir, "gaia")
+    # Pretend one chunk came from the old version and was cut off at 50,000 rows.
+    part = gaia.staged_parts(st)[0]
+    big = pd.read_parquet(part)
+    big = big.loc[np.zeros(49_600, dtype=int)].reset_index(drop=True)
+    big.to_parquet(part)
+    state = st.dir / "_bands.json"
+    import json
+    data = json.loads(state.read_text())
+    data.pop("capped_checked")
+    state.write_text(json.dumps(data))
+    queries.clear()
+    cfg, queries = _setup(tmp_path, monkeypatch, 4.5)  # any later run
+    cli.fetch_all(cfg)
+    assert any("phot_g_mean_mag >= 3" in q for q in queries)  # the capped chunk again
+    assert len(gaia.staged_parts(st)) == 4  # bands 3-4 and 4-4.5

@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 from .. import astro
 from ..net import Tap
@@ -86,6 +87,44 @@ def normalise_chunk(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+# Ask for everything an anonymous async job may return (the archive's own cap).
+MAXREC = 3_000_000
+
+
+def looks_truncated(n_rows: int) -> bool:
+    """A result that stops at a round number hit a server row limit rather than the sky."""
+    return n_rows >= 1000 and n_rows % 1000 == 0
+
+
+# Largest row limit seen so far, so later chunks are pre-split instead of hitting it again.
+_seen_cap = {"rows": 0}
+
+
+def fetch_range(tap, a: int, b: int, bright: float, faint: float, expect: float = 0, depth: int = 0) -> pd.DataFrame:
+    """Query source_id range [a, b), splitting it while the answer looks cut off by a row limit."""
+    cap = _seen_cap["rows"]
+    pieces = int(np.ceil(expect * 1.3 / cap)) if cap and expect > cap * 0.8 else 1
+    if pieces > 1 and b - a >= pieces:
+        edges = np.linspace(a, b, pieces + 1).astype(np.int64)
+        return pd.concat(
+            [fetch_range(tap, int(x), int(y), bright, faint, expect / pieces, depth + 1) for x, y in zip(edges[:-1], edges[1:])],
+            ignore_index=True,
+        )
+    raw = tap.run_async(QUERY.format(lo=a, hi=b, bright=bright, faint=faint), maxrec=MAXREC)
+    if not looks_truncated(len(raw)) or b - a < 2 or depth >= 16:
+        if looks_truncated(len(raw)):
+            log.warning("gaia: source_id %d..%d still returns a round %d rows", a, b, len(raw))
+        return raw
+    _seen_cap["rows"] = max(_seen_cap["rows"], len(raw))
+    log.info("gaia: %d rows for source_id %d..%d looks like a row limit, splitting", len(raw), a, b)
+    mid = (a + b) // 2
+    half = max(expect, len(raw) * 2) / 2
+    return pd.concat(
+        [fetch_range(tap, a, mid, bright, faint, half, depth + 1), fetch_range(tap, mid, b, bright, faint, half, depth + 1)],
+        ignore_index=True,
+    )
+
+
 # Gaia is a fixed data release: never refetch it on a timer, only when the settings change.
 STATIC = True
 PROGRESSIVE = True
@@ -129,9 +168,15 @@ class BandState:
         self.staging = staging
         self.path = staging.dir / "_bands.json"
         self.bands: list[dict] = []
+        self.capped_checked = True  # a fresh download already guards against row limits
         if self.path.exists():
-            self.bands = json.loads(self.path.read_text()).get("bands", [])
+            saved = json.loads(self.path.read_text())
+            self.bands = saved.get("bands", [])
+            self.capped_checked = bool(saved.get("capped_checked"))
+        elif (staging.dir / "_signature").exists():
+            self.capped_checked = False
         self._migrate_legacy()
+        self._recheck_capped()
 
     def _migrate_legacy(self) -> None:
         """Older versions staged one band as stars-<i>.parquet with a _signature file."""
@@ -159,10 +204,33 @@ class BandState:
         self.save()
         log.info("gaia: kept previously staged G %g to %g chunks", lo, hi)
 
+    def _recheck_capped(self) -> None:
+        """Earlier versions did not notice row capped answers (about 50,000 rows per chunk).
+
+        Drop staged chunks of that size once, so they are downloaded again in full.
+        """
+        if self.capped_checked:
+            return
+        dropped = 0
+        for band in self.bands:
+            for p in self.staging.dir.glob(_band_glob(band["lo"], band["hi"])):
+                try:
+                    rows = pq.ParquetFile(p).metadata.num_rows
+                except Exception:
+                    rows = -1
+                if rows < 0 or 40_000 <= rows <= 50_000:
+                    p.unlink()
+                    band["done"] = False
+                    dropped += 1
+        if dropped:
+            log.warning("gaia: %d staged chunks look cut off by a row limit; they will be fetched again", dropped)
+        self.capped_checked = True
+        self.save()
+
     def save(self) -> None:
         self.staging.dir.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"bands": self.bands}, indent=1))
+        tmp.write_text(json.dumps({"bands": self.bands, "capped_checked": self.capped_checked}, indent=1))
         tmp.replace(self.path)
 
     def drop(self, band: dict) -> None:
@@ -215,10 +283,11 @@ def fetch(cfg, staging, sess, on_band=None) -> dict:
         missing = [(i, a, b) for i, a, b in chunk_ranges(n) if not staging.has_part("stars", _band_part(lo, hi, i))]
         log.info("gaia: band G %g to %g, %d of %d chunks to download", lo, hi, len(missing), n)
         done = n - len(missing)
+        band_rows = expected_rows(hi) - (expected_rows(lo) if lo > _COUNTS[0][0] else 0.0)
 
         def one(chunk):
             i, a, b = chunk
-            raw = tap.run_async(QUERY.format(lo=a, hi=b, bright=lo, faint=hi))
+            raw = fetch_range(tap, a, b, lo, hi, expect=band_rows / n)
             return staging.write("stars", normalise_chunk(raw), part=_band_part(lo, hi, i))
 
         pool = ThreadPoolExecutor(max_workers=max(1, cfg.gaia_parallel))

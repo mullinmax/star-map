@@ -80,17 +80,16 @@ class Tap:
 
         return retry(_go)
 
-    def run_async(self, adql: str, poll: float = 5.0, max_wait: float = 6 * 3600) -> pd.DataFrame:
+    def run_async(
+        self, adql: str, poll: float = 5.0, max_wait: float = 6 * 3600, maxrec: int | None = None
+    ) -> pd.DataFrame:
         def _go():
+            data = {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "PHASE": "RUN", "QUERY": adql}
+            if maxrec:
+                data["MAXREC"] = str(maxrec)
             r = self.sess.post(
                 f"{self.base}/async",
-                data={
-                    "REQUEST": "doQuery",
-                    "LANG": "ADQL",
-                    "FORMAT": "csv",
-                    "PHASE": "RUN",
-                    "QUERY": adql,
-                },
+                data=data,
                 timeout=120,
                 allow_redirects=False,
             )

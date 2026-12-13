@@ -124,6 +124,11 @@ deletes the bands past the limit. The change is picked up on the next run, so
 restart the collector after editing it. The full catalogue (G 21) is about 1.8
 billion stars: thousands of TAP jobs, days of downloading and well over 100 GB
 of staging data. To download Gaia again from scratch, delete `staging/gaia`.
+Restarting the collector mid download is safe: every finished chunk is kept and
+the next start carries on from the first missing chunk. If a source fails (the
+archive is down, say), the next attempt comes within the hour instead of at the
+next scheduled run. Answers cut off by the archive's row limit (a round number
+of rows) are split into smaller queries automatically.
 
 ## Controls
 
