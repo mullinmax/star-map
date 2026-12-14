@@ -329,8 +329,7 @@ export class StarGroups {
     if (dirs.every((v) => v.dot(centreAll) >= cosCone)) shown = dirs;
     const hidden = dirs.length - shown.length;
     $('group-hint').textContent = hidden ? `${hidden} of ${dirs.length} are in other parts of the sky. Drag to look around, or pick one in the list.` : '';
-    dirs.length = 0;
-    dirs.push(...shown);
+    if (shown !== dirs) dirs.splice(0, dirs.length, ...shown);
     const centre = dirs.reduce((s, v) => s.add(v), new THREE.Vector3()).normalize();
     const north = icrsToGal([0, 0, 1]);
     let up = north.clone().addScaledVector(centre, -north.dot(centre));

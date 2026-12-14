@@ -48,8 +48,9 @@ class Config:
     gaia_parallel: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_PARALLEL", "1")))
     gaia_pause: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_PAUSE", "5")))
     # During a long Gaia download, publish an intermediate build after each finished
-    # magnitude band if the live build is older than this many hours.  0 = only build at the end.
-    build_every_hours: float = field(default_factory=lambda: float(_env("STARMAP_BUILD_EVERY_HOURS", "24")))
+    # magnitude band (and at startup) if the live build is older than this many hours.
+    # 0 = only build at the end.
+    build_every_hours: float = field(default_factory=lambda: float(_env("STARMAP_BUILD_EVERY_HOURS", "6")))
     gaia_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_TAP", "https://gea.esac.esa.int/tap-server/tap")
     )

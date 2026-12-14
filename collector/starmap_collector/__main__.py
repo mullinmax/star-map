@@ -137,6 +137,14 @@ def main(argv=None) -> int:
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
 
     while True:
+        if args.command == "run" and cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours:
+            # Publish what is already staged before a possibly days long download starts
+            # (skipped automatically when nothing changed since the live build).
+            log.info("publishing already staged data before fetching")
+            try:
+                build(cfg)
+            except Exception as exc:
+                log.error("build failed: %s", exc)
         if args.command in ("run", "fetch"):
             on_progress = progressive_builder(cfg) if args.command == "run" else None
             results = fetch_all(cfg, force=args.force, on_progress=on_progress)

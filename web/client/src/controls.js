@@ -26,6 +26,7 @@ export class FlightControls {
     this.focus = null;
     this.fovZoom = false;
     this.maxFov = 60;
+    this.zoomPending = 0; // scroll steps not yet applied (eased in by update)
     this.onFovChange = null;
     this.lastZoom = 0;
     this._bind();
@@ -102,8 +103,19 @@ export class FlightControls {
 
   // Positive = zoom out.  With a target, distance scales geometrically towards it;
   // otherwise the camera dollies towards a focus point `zoomDist` ahead.
+  // Scroll input: queue the zoom and let update() ease into it over a few frames.
   zoom(steps) {
     this.flight = null;
+    const now = performance.now();
+    if (!this.fovZoom && !this.target && this.focus && (now - this.lastZoom > 600 || this.zoomDist == null)) {
+      const f = this.focus();
+      if (f) this.zoomDist = f;
+    }
+    this.lastZoom = now;
+    this.zoomPending += steps;
+  }
+
+  _applyZoom(steps) {
     if (this.fovZoom) {
       // Standing on Earth: zoom like a telescope by narrowing the field of view.
       const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), Math.max(this.maxFov, 60));
@@ -124,12 +136,6 @@ export class FlightControls {
       this.position = [t[0] + rel[0] * f, t[1] + rel[1] * f, t[2] + rel[2] * f];
       this.zoomDist = nd;
     } else {
-      const now = performance.now();
-      if (this.focus && (now - this.lastZoom > 600 || this.zoomDist == null)) {
-        const f = this.focus();
-        if (f) this.zoomDist = f;
-      }
-      this.lastZoom = now;
       const z = this.zoomDist ?? Math.max(this.nearest, 1e-9);
       const nz = Math.min(Math.max(z * k, 1e-12), 1e11);
       const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
@@ -149,6 +155,7 @@ export class FlightControls {
 
   // Animated flight to stop at `stopDist` from p.
   flyTo(p, stopDist, radius = 0) {
+    this.zoomPending = 0;
     this.target = { pos: p, radius };
     const start = [...this.position];
     const dir = [p[0] - start[0], p[1] - start[1], p[2] - start[2]];
@@ -163,6 +170,7 @@ export class FlightControls {
   // Animated flight to an exact position, orientation and field of view.
   flyToView({ pos, quat, fov = null, target = null, onDone = null }) {
     const start = [...this.position];
+    this.zoomPending = 0;
     const d0 = Math.hypot(pos[0] - start[0], pos[1] - start[1], pos[2] - start[2]);
     const dur = 1.5 + Math.min(2.5, Math.abs(Math.log10(Math.max(d0, 1e-12) / 1e-6)) * 0.12);
     this.target = target;
@@ -195,6 +203,13 @@ export class FlightControls {
   }
 
   update(dt) {
+    if (this.zoomPending && !this.flight) {
+      // Ease: cover most of the remaining zoom in about a quarter second.
+      let take = this.zoomPending * (1 - Math.exp(-dt * 12));
+      if (Math.abs(this.zoomPending - take) < 0.002) take = this.zoomPending;
+      this._applyZoom(take);
+      this.zoomPending -= take;
+    }
     const f = this.flight;
     if (f?.view) {
       this._updateViewFlight(f, dt);
