@@ -100,3 +100,30 @@ def test_tap_job_running_too_long_is_dropped(monkeypatch):
     with pytest.raises(net.TapTimeout):
         tap.run_async("SELECT 1")
     assert s.deleted == ["https://tap.example/tap/async/job1"]
+
+
+def test_maintenance_page_is_reported_briefly(monkeypatch):
+    """A maintenance page instead of a TAP answer raises ArchiveUnavailable with a one line summary."""
+    import pytest
+    from starmap_collector import net
+
+    page = (
+        '<!DOCTYPE HTML><HTML><HEAD><TITLE>Gaia ESA Archive — Temporarily unavailable</TITLE>'
+        "<STYLE>body{margin:0}</STYLE><LINK HREF='data:image/svg+xml;base64," + "A" * 100000 + "'></HEAD>"
+        "<BODY><H1>We'll be back soon</H1><P>Scheduled maintenance.</P></BODY></HTML>"
+    )
+
+    class R:
+        status_code, headers, url, text = 200, {"Content-Type": "text/html"}, "https://tap.example/tap/async", page
+
+    class Sess:
+        def post(self, url, **kw):
+            return R()
+
+    tap = net.Tap("https://tap.example/tap", Sess())
+    monkeypatch.setattr(net, "retry", lambda fn, **kw: fn())
+    with pytest.raises(net.ArchiveUnavailable) as exc:
+        tap.run_async("SELECT 1")
+    msg = str(exc.value)
+    assert "Temporarily unavailable" in msg and len(msg) < 260
+    assert "base64" not in msg
