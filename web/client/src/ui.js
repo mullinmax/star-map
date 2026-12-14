@@ -7,14 +7,16 @@ const LY_PER_PC = 3.261563777;
 
 export function formatDistance(pc) {
   if (!Number.isFinite(pc)) return '?';
+  // Three significant figures, written out in full ("1,980 ly", not "1.98e+3 ly").
+  const fmt = (v) => Number(v.toPrecision(3)).toLocaleString('en-US');
   if (pc < 0.05) {
     const au = pc / PC_PER_AU;
-    return au < 0.01 ? `${(au * 149597870.7).toPrecision(3)} km` : `${au.toPrecision(3)} AU`;
+    return au < 0.01 ? `${fmt(au * 149597870.7)} km` : `${fmt(au)} AU`;
   }
-  if (pc < 1000) return `${(pc * LY_PER_PC).toPrecision(3)} ly`;
-  if (pc < 1e6) return `${(pc / 1e3).toPrecision(3)} kpc`;
-  if (pc < 1e9) return `${(pc / 1e6).toPrecision(3)} Mpc`;
-  return `${(pc / 1e9).toPrecision(3)} Gpc`;
+  if (pc < 1000) return `${fmt(pc * LY_PER_PC)} ly`;
+  if (pc < 1e6) return `${fmt(pc / 1e3)} kpc`;
+  if (pc < 1e9) return `${fmt(pc / 1e6)} Mpc`;
+  return `${fmt(pc / 1e9)} Gpc`;
 }
 
 const SCALE_UNITS = [
@@ -126,8 +128,22 @@ export function setupUI() {
         `<div class="aliases">${obj.aliases.filter((a) => a !== obj.name).slice(0, 8).map(escapeHtml).join(' · ')}</div>` +
         `<table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${escapeHtml(String(v))}</td></tr>`).join('')}</table>` +
         (planets ? `<h3>Planets</h3><ul>${planets}</ul>` : '') +
+        (extra.group ? `<div class="group-note"><b>${escapeHtml(extra.group.group)}</b>: ${escapeHtml(extra.group.note)}</div>` : '') +
         `<button id="fly-btn">Fly there</button>`;
       $('fly-btn').addEventListener('click', extra.onFly);
+      el.classList.add('open');
+    },
+    // A group member that is not in the catalogue (a pulsar or black hole, say).
+    showGroupMember(m, group, kindLabel, onFly) {
+      const el = $('info');
+      el.innerHTML =
+        `<h2>${escapeHtml(m.n)}</h2>` +
+        `<div class="aliases">${m.ids.filter((a) => a !== m.n).map(escapeHtml).join(' · ')}</div>` +
+        `<table><tr><td>Type</td><td>${escapeHtml(kindLabel)}</td></tr>` +
+        `<tr><td>Distance from Sun</td><td>${formatDistance(Math.hypot(...m.p))}</td></tr></table>` +
+        (m.note ? `<div class="group-note"><b>${escapeHtml(group.title)}</b>: ${escapeHtml(m.note)}</div>` : '') +
+        `<button id="fly-btn">Fly there</button>`;
+      $('fly-btn').addEventListener('click', onFly);
       el.classList.add('open');
     },
     drawLabels(labels, camera) {

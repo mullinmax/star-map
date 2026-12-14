@@ -20,6 +20,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 log = logging.getLogger("starmap.web")
 logging.basicConfig(level=os.environ.get("STARMAP_LOG_LEVEL", "INFO"))
@@ -139,6 +140,23 @@ class Build:
         return out
 
 
+    def lookup(self, names: list[str]) -> dict[str, dict]:
+        """Exact (case insensitive) name matches, brightest first, for star groups."""
+        out: dict[str, dict] = {}
+        con = self.con("index.sqlite")
+        for name in dict.fromkeys(names):
+            row = con.execute(
+                "SELECT layer, node, i FROM names WHERE name_lc = ? ORDER BY absmag LIMIT 1", (name.strip().lower(),)
+            ).fetchone()
+            if not row:
+                continue
+            o = self.obj(*row)
+            if o:
+                out[name] = {"name": o["name"], "layer": row[0], "node": row[1], "i": row[2],
+                             "x": o["x"], "y": o["y"], "z": o["z"]}
+        return out
+
+
 class Store:
     """Tracks the live build (db/CURRENT) and keeps recent builds open."""
 
@@ -230,6 +248,17 @@ def obj(build_id: str, layer: str, key: str, i: int):
 def search(q: str = Query(..., min_length=1, max_length=100), limit: int = Query(12, ge=1, le=50)):
     b = store.current()
     return {"build": b.id, "results": b.search(q, limit)}
+
+
+class LookupRequest(BaseModel):
+    names: list[str] = Field(..., max_length=2000)
+
+
+@app.post("/api/{build_id}/lookup")
+def lookup(build_id: str, req: LookupRequest):
+    """Resolve catalogue names (for example "HIP 27989" or "M42") to objects in one call."""
+    names = [n for n in req.names if 0 < len(n) <= 100]
+    return {"build": build_id, "results": store.get(build_id).lookup(names)}
 
 
 # ------------------------------------------------------------------ P2P signalling

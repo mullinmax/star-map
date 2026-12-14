@@ -68,3 +68,13 @@ def test_p2p_signalling(client):
         b.send_json({"t": "signal", "to": wa["id"], "data": {"sdp": "offer"}})
         msg = a.receive_json()
         assert msg == {"t": "signal", "from": wb["id"], "data": {"sdp": "offer"}}
+
+
+def test_lookup(client):
+    b = client.get("/api/meta").json()["build"]
+    res = client.post(f"/api/{b}/lookup", json={"names": ["vega", "HIP 7", "Sun", "nothing here"]}).json()["results"]
+    assert res["vega"]["name"] == "Vega"
+    assert res["HIP 7"]["layer"] == "stars"
+    assert res["Sun"]["x"] == 0 or abs(res["Sun"]["x"]) < 1e-3
+    assert "nothing here" not in res
+    assert client.post("/api/build-nope/lookup", json={"names": ["Vega"]}).status_code == 410

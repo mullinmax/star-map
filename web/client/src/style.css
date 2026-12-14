@@ -47,3 +47,30 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color:
 #scale-ref { color: #8899aa; font-size: 11px; }
 #settings button.small { width: 100%; color: #dfe6f2; background: rgba(90, 130, 220, 0.2); border: 1px solid rgba(140, 170, 220, 0.3); border-radius: 6px; padding: 5px; cursor: pointer; font: inherit; }
 #buttons button.active { background: rgba(90, 130, 220, 0.45); }
+
+#groups { top: 12px; left: 12px; width: 310px; max-height: calc(100vh - 150px); overflow: auto; }
+#groups select { width: 100%; padding: 6px; background: rgba(20, 26, 40, 0.9); color: #dfe6f2; border: 1px solid rgba(140, 170, 220, 0.3); border-radius: 6px; font: inherit; }
+#group-body { display: none; }
+#group-title { margin: 10px 0 4px; font-size: 17px; color: #fff; }
+#group-desc { margin: 0 0 6px; color: #b9c4d8; }
+#group-stats { color: #8899aa; font-size: 12px; margin-bottom: 8px; }
+.group-views { display: flex; gap: 6px; margin-bottom: 8px; }
+.group-views button { flex: 1; color: #fff; padding: 7px; cursor: pointer; font: inherit; background: rgba(90, 130, 220, 0.3); border: 1px solid rgba(140, 170, 220, 0.35); border-radius: 6px; }
+.group-views button:hover, #group-members li:hover { background: rgba(120, 160, 255, 0.2); }
+#group-members { list-style: none; margin: 0 0 8px; padding: 0; }
+#group-members li { padding: 5px 6px; border-radius: 5px; cursor: pointer; }
+#group-members li.focus { background: rgba(255, 200, 110, 0.15); }
+#group-members li > div:first-child { display: flex; gap: 6px; align-items: baseline; }
+#group-members li em { margin-left: auto; color: #8899aa; font-style: normal; font-size: 12px; white-space: nowrap; }
+#group-members .kind { color: #c9a8ff; font-size: 11px; }
+#group-members .note { color: #9aa8bd; font-size: 12px; }
+#groups button.small { width: 100%; color: #dfe6f2; background: rgba(90, 130, 220, 0.15); border: 1px solid rgba(140, 170, 220, 0.3); border-radius: 6px; padding: 5px; cursor: pointer; font: inherit; }
+#info .group-note { margin-top: 8px; color: #e8d6b0; }
+.label.group { color: #ffd88a; font-size: 11px; }
+.label.group.pulsar { color: #d0b8ff; }
+.label.group.blackhole { color: #ff9a90; }
+.label.group.galaxy, .label.group.dso { color: #9fe0d8; }
+.label.group.focus { font-size: 13px; font-weight: 600; }
+.label.group-title { color: #9cc0ff; font-size: 15px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.85; }
+#group-hint { color: #e8d6b0; font-size: 12px; margin-bottom: 6px; }
+#group-hint:empty { display: none; }

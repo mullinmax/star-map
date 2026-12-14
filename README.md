@@ -152,6 +152,34 @@ Nothing moves on its own; pick a date under Date to see the planets and sky at
 another time. Close to a star with known planets, its system appears with orbits.
 The URL keeps your position, so you can share a view.
 
+## Star groups
+
+`Star groups` opens a dropdown of famous collections: the 88 constellations
+(split into zodiac, northern and southern), asterisms such as Orion's Belt and
+the Summer Triangle, the 14 pulsars of the Voyager Golden Record map, where the
+Voyager and Pioneer probes are heading, black holes, the Messier catalogue, and
+the real stars of stories (Project Hail Mary, the Bobiverse, Dune, Star Trek,
+Known Space and more). The chosen group is ringed and labelled, with stick
+figure lines where it has them. Two buttons move the camera:
+
+* **From Earth** looks out from the centre of the Earth (no ground), framing the
+  group as it appears in our sky. Scroll zooms like a telescope.
+* **In 3D** looks at the group from the side, with the Sun marked, so you can
+  see how far apart its members really are. Right drag orbits the group.
+
+Members are looked up by catalogue name in the live build (`POST
+/api/<build>/lookup`), so they match the drawn stars and can be selected.
+Objects that are in no catalogue we load, such as pulsars and black holes, carry
+their own positions. The groups live in `web/client/scripts/groups_source.py`;
+after editing, regenerate `web/client/src/groups.json` against a local build:
+
+```sh
+python web/client/scripts/build_groups.py --build ./data/db/build-...
+```
+
+Constellation stick figures come from
+[d3-celestial](https://github.com/ofrohn/d3-celestial) (BSD 3 clause, Olaf Frohn).
+
 ## Development
 
 ```sh

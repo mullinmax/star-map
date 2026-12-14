@@ -13,6 +13,7 @@ import { keyForPoint, FLAG_HAS_PLANETS } from './tiles.js';
 import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, observerFrame } from './sky.js';
+import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
@@ -138,6 +139,7 @@ async function main() {
   async function select(obj, fly = false) {
     selected = obj;
     ui.showObject(obj, {
+      group: groups.noteFor(obj),
       kindLabel: obj.layer === 'extended' ? KIND_LABEL[obj.kind] || 'Deep sky object' : 'Star',
       distSun: Math.hypot(obj.x, obj.y, obj.z),
       onFly: () => flyToObject(obj),
@@ -157,11 +159,15 @@ async function main() {
     controls.flyTo([obj.x, obj.y, obj.z], stop, objectRadius(obj));
   }
 
-  // Home: back to the Sun, framed to show the planets.
-  async function goHome() {
+  async function getSun() {
     const res = await fetch('/api/search?q=sun').then((r) => r.json()).catch(() => null);
     const hit = res?.results.find((r) => r.source === 'solar');
-    const obj = hit && (await getObject(hit.layer, hit.node, hit.i));
+    return hit ? getObject(hit.layer, hit.node, hit.i) : null;
+  }
+
+  // Home: back to the Sun, framed to show the planets.
+  async function goHome() {
+    const obj = await getSun();
     if (obj) {
       select(obj, false);
       controls.flyTo([obj.x, obj.y, obj.z], 45 * PC_PER_AU, objectRadius(obj));
@@ -207,14 +213,13 @@ async function main() {
   }
   skyBtn.addEventListener('click', () => {
     if (observer) return leaveObserver();
+    leaveEarthView();
     if (!navigator.geolocation) return ui.status('Location is not available in this browser');
     ui.status('Finding your location...');
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         ui.status('');
-        const res = await fetch('/api/search?q=sun').then((r) => r.json()).catch(() => null);
-        const hit = res?.results.find((r) => r.source === 'solar');
-        const sun = hit && (await getObject(hit.layer, hit.node, hit.i));
+        const sun = await getSun();
         if (!sun) return ui.status('The Sun is missing from the data, so Earth cannot be placed');
         selected = null;
         ui.showObject(null);
@@ -228,6 +233,59 @@ async function main() {
       { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 },
     );
   });
+  // Star groups, and their "From Earth" view: looking out from the centre of the Earth
+  // with no ground, scroll zooming like a telescope until the camera moves away.
+  let earthView = null; // {pos}
+  function leaveEarthView() {
+    if (!earthView) return;
+    earthView = null;
+    controls.fovZoom = false;
+    controls.maxFov = 60;
+    // A flight that animates the field of view takes care of it.
+    if (camera.fov !== 60 && controls.flight?.fov1 == null) {
+      camera.fov = 60;
+      resize();
+    }
+  }
+  const groups = new StarGroups(scene, {
+    build: meta.build,
+    camera,
+    async earthPosition() {
+      const sun = await getSun();
+      return sun ? earthPosition(sun, simTime) : [0, 0, 0];
+    },
+    flyToView(v) {
+      if (observer) leaveObserver();
+      selected = null;
+      ui.showObject(null);
+      controls.flyToView({
+        ...v,
+        onDone: v.earthView
+          ? () => {
+              earthView = { pos: [...v.pos] };
+              controls.fovZoom = true;
+              controls.maxFov = Math.max(60, camera.fov);
+            }
+          : null,
+      });
+      leaveEarthView();
+    },
+    async select(ref, fly) {
+      const obj = await getObject(ref.layer, ref.node, ref.i);
+      if (obj) select(obj, fly);
+    },
+    showMember(m, g, fly) {
+      selected = { name: m.n, x: m.p[0], y: m.p[1], z: m.p[2] };
+      controls.target = { pos: [...m.p], radius: 0 };
+      ui.showGroupMember(m, g, GROUP_KIND_LABEL[m.k] || 'Object', () => flyToPoint(m.p));
+      if (fly) flyToPoint(m.p);
+    },
+  });
+  function flyToPoint(p) {
+    const d = Math.hypot(p[0] - controls.position[0], p[1] - controls.position[1], p[2] - controls.position[2]);
+    controls.flyTo([...p], Math.max(Math.hypot(...p) * 0.02, Math.min(d * 0.1, 1)), 0);
+  }
+
   ui.onDateChange = () => {
     simTime = ui.simTime();
     placeObserver();
@@ -400,6 +458,8 @@ async function main() {
   // Click picking: brightest visible object near the cursor.
   renderer.domElement.addEventListener('pointerup', async (e) => {
     if (controls.moved > 5) return;
+    const gi = groups.pick(e.clientX, e.clientY, camera, controls.position);
+    if (gi >= 0) return groups.pickMember(gi, e.detail >= 2);
     const hit = pick(e.clientX, e.clientY);
     if (!hit) {
       selected = null;
@@ -467,6 +527,8 @@ async function main() {
     controls.update(dt);
     const cam = controls.position;
     if (observer && Math.hypot(cam[0] - observer.pos[0], cam[1] - observer.pos[1], cam[2] - observer.pos[2]) > 1e-6) leaveObserver();
+    if (earthView && Math.hypot(cam[0] - earthView.pos[0], cam[1] - earthView.pos[1], cam[2] - earthView.pos[2]) > 1e-6) leaveEarthView();
+    groups.update(cam);
     // Every shader draws relative to the camera, so this must follow the camera each frame.
     {
       const hx = Math.fround(cam[0]), hy = Math.fround(cam[1]), hz = Math.fround(cam[2]);
@@ -504,7 +566,7 @@ async function main() {
         if (Math.hypot(o.x - cam[0], o.y - cam[1], o.z - cam[2]) > SYSTEM_RANGE_PC * 2) system.clear();
       }
     }
-    system.update(cam, simTime, shared.uPixelScale.value / renderer.getPixelRatio(), !ground.visible);
+    system.update(cam, simTime, shared.uPixelScale.value / renderer.getPixelRatio(), !ground.visible && !earthView);
 
     if (p2p) {
       const starsMeta = meta.layers.stars;
@@ -513,7 +575,7 @@ async function main() {
 
     renderer.render(scene, camera);
 
-    const labels = [];
+    const labels = groups.labels(cam);
     if (selected) labels.push({ name: selected.name, pos: [selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]], cls: 'sel' });
     for (const l of system.labels(cam, simTime)) labels.push({ ...l, cls: 'planet' });
     ui.drawLabels(labels, camera);
@@ -555,7 +617,7 @@ async function main() {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  window.__starmap = { cache, prefetcher, goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
+  window.__starmap = { groups, cache, prefetcher, goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
 }
 
 main();
