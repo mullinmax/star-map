@@ -134,29 +134,33 @@ class Tap:
             job_url = r.headers.get("Location") or r.url
             if not job_url.startswith("http"):
                 job_url = f"{self.base}/async/{job_url.rsplit('/', 1)[-1]}"
-            start = time.time()
-            delay = poll
-            while True:
-                phase = self.sess.get(f"{job_url}/phase", timeout=60).text.strip().upper()
-                if phase == "COMPLETED":
-                    break
-                if phase in ("ERROR", "ABORTED"):
-                    detail = self._error(job_url)
-                    if "execution time" in detail.lower():
-                        # Not retried as is: the caller splits the query instead.
-                        raise TapTimeout(detail)
-                    raise RuntimeError(f"TAP job {phase}: {detail}")
-                if time.time() - start > max_wait:
-                    raise TimeoutError(f"TAP job did not finish in {max_wait}s")
-                time.sleep(delay)
-                delay = min(delay * 1.5, 60)
-            res = self.sess.get(f"{job_url}/results/result", timeout=1800)
-            res.raise_for_status()
             try:
-                self.sess.delete(job_url, timeout=30)
-            except requests.RequestException:
-                pass
-            return pd.read_csv(io.BytesIO(res.content), low_memory=False)
+                start = time.time()
+                delay = poll
+                while True:
+                    phase = self.sess.get(f"{job_url}/phase", timeout=60).text.strip().upper()
+                    if phase == "COMPLETED":
+                        break
+                    if phase in ("ERROR", "ABORTED"):
+                        detail = self._error(job_url)
+                        if "execution time" in detail.lower():
+                            # Not retried as is: the caller splits the query instead.
+                            raise TapTimeout(detail)
+                        raise RuntimeError(f"TAP job {phase}: {detail}")
+                    if time.time() - start > max_wait:
+                        raise TimeoutError(f"TAP job did not finish in {max_wait}s")
+                    time.sleep(delay)
+                    delay = min(delay * 1.5, 60)
+                res = self.sess.get(f"{job_url}/results/result", timeout=1800)
+                res.raise_for_status()
+                return pd.read_csv(io.BytesIO(res.content), low_memory=False)
+            finally:
+                # Always remove the job (finished, failed or abandoned) so nothing piles up
+                # in the account's job list or its 20 GB results quota.
+                try:
+                    self.sess.delete(job_url, timeout=30)
+                except requests.RequestException:
+                    pass
 
         return retry(_go, attempts=4, base_delay=30)
 
