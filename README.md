@@ -107,7 +107,7 @@ Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
 | `STARMAP_GAIA_USER` / `STARMAP_GAIA_PASSWORD` | empty | Optional ESA Gaia archive account ([register here](https://www.cosmos.esa.int/web/gaia-users/register)). Anonymous jobs are stopped after 60 s, so queries get split very small; signed in jobs can run much longer |
 | `STARMAP_GAIA_PARALLEL` | `1` | Gaia TAP jobs running at once |
 | `STARMAP_GAIA_PAUSE` | `5` | Seconds to wait before starting each Gaia TAP job |
-| `STARMAP_BUILD_EVERY_HOURS` | `24` | During a long Gaia download, publish an intermediate build after a finished magnitude band when the live build is older than this. 0 builds only at the end |
+| `STARMAP_BUILD_EVERY_HOURS` | `6` | During a long Gaia download, publish an intermediate build at startup and after each finished magnitude band when the live build is older than this. 0 builds only at the end |
 | `STARMAP_SCHEDULE_HOURS` | `0` (compose: `168`) | Rerun the pipeline every N hours; 0 runs once |
 | `STARMAP_REFRESH_DAYS` | `30` | Refetch the exoplanet archive (the only source that changes) when its staged copy is older |
 | `STARMAP_NODE_CAPACITY` | `8192` | Objects per tile |
