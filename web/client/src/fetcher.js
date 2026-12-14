@@ -1,4 +1,5 @@
-// Tile fetching: memory cache -> peers -> server, with hash verification.
+// Tile fetching: memory -> browser cache (IndexedDB) -> peers -> server, with
+// hash verification of anything that comes over the network.
 //
 // Each tile's expected hash comes from its parent's header (or /api/meta for
 // a root), so any tile from any source can be checked before use.
@@ -8,13 +9,14 @@ import { tileHash } from './tiles.js';
 const MAX_CONCURRENT = 8;
 
 export class Fetcher {
-  constructor(build) {
+  constructor(build, cache = null) {
     this.build = build;
+    this.cache = cache;
     this.raw = new Map(); // tileId -> ArrayBuffer (uncompressed)
     this.p2p = null;
     this.queue = [];
     this.active = 0;
-    this.stats = { fromServer: 0, bytesFromServer: 0, hashFailures: 0 };
+    this.stats = { fromServer: 0, bytesFromServer: 0, fromCache: 0, hashFailures: 0 };
     this.canVerify = !!(globalThis.crypto && crypto.subtle);
   }
 
@@ -80,9 +82,21 @@ export class Fetcher {
     const id = Fetcher.id(layer, key);
     const cached = this.raw.get(id);
     if (cached) return cached;
+    const stored = await this.cache?.get(hash);
+    if (stored) {
+      this.stats.fromCache++;
+      return this._keep(id, stored);
+    }
+    const buf = await this._network(layer, key, hash);
+    this.cache?.put(hash, buf);
+    return this._keep(id, buf);
+  }
+
+  async _network(layer, key, hash) {
+    const id = Fetcher.id(layer, key);
     if (this.p2p && this.canVerify) {
       const buf = await this.p2p.request(id);
-      if (buf && (await this._verify(buf, hash))) return this._keep(id, buf);
+      if (buf && (await this._verify(buf, hash))) return buf;
       if (buf) this.stats.hashFailures++;
     }
     const res = await fetch(`/api/${this.build}/tile/${layer}/${key}`);
@@ -94,7 +108,20 @@ export class Fetcher {
     }
     this.stats.fromServer++;
     this.stats.bytesFromServer += buf.byteLength;
-    return this._keep(id, buf);
+    return buf;
+  }
+
+  // Background prefetch: make sure a tile is in the browser cache without keeping it
+  // in memory.  Returns the tile bytes (for its header), or null.
+  async fetchToCache(layer, key, hash) {
+    const mem = this.raw.get(Fetcher.id(layer, key));
+    if (mem) return mem;
+    const stored = await this.cache?.get(hash);
+    if (stored) return stored;
+    if (!this.cache?.db) return null;
+    const buf = await this._network(layer, key, hash);
+    this.cache.put(hash, buf, true);
+    return buf;
   }
 
   _keep(id, buf) {

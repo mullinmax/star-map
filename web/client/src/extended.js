@@ -1,6 +1,6 @@
 // Galaxies, nebulae and clusters: one instanced quad per object.
 // Discs are drawn in the plane perpendicular to their stored normal; other
-// kinds are camera facing.  Appearance is procedural from the kind code.
+// kinds face the camera with a fixed up direction in space (no spin on roll).  Appearance is procedural from the kind code.
 
 import * as THREE from 'three';
 import { COMMON } from './shaders.js';
@@ -63,8 +63,13 @@ void main() {
     u = normalize(cross(n, abs(n.z) < 0.9 ? vec3(0, 0, 1) : vec3(1, 0, 0)));
     v = cross(n, u);
   } else {
-    u = right;
-    v = up * (iKind < 0.5 ? q : 1.0);
+    // Face the camera, but keep a fixed "up" in space (the stored axis, else galactic
+    // north) so the object does not spin when the camera rolls.
+    vec3 dir = normalize(c);
+    vec3 a = length(iNormal.xyz) > 0.1 ? normalize(iNormal.xyz) : vec3(0.0, 0.0, 1.0);
+    if (abs(dot(a, dir)) > 0.98) a = abs(dir.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+    u = normalize(cross(dir, a));
+    v = cross(u, dir) * (iKind < 0.5 ? q : 1.0);
   }
   float R = iRadius;
   vPoint = 0.0;
