@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 from html import unescape
 import logging
 import time
@@ -77,9 +78,25 @@ def download(url: str, dest: Path, sess: requests.Session | None = None) -> Path
 class Tap:
     """Just enough of the TAP protocol for synchronous and asynchronous ADQL queries."""
 
-    def __init__(self, base_url: str, sess: requests.Session | None = None):
+    def __init__(self, base_url: str, sess: requests.Session | None = None, pause: float = 0.0):
         self.base = base_url.rstrip("/")
         self.sess = sess or session()
+        # Jobs still executing after this long are dropped and split by the caller.
+        self.exec_limit = 20 * 60
+        # Minimum gap between submitting async jobs (shared by all threads using this client).
+        self.pause = pause
+        self._next_submit = 0.0
+        self._lock = threading.Lock()
+
+    def _wait_turn(self) -> None:
+        if self.pause <= 0:
+            return
+        with self._lock:
+            now = time.monotonic()
+            wait = self._next_submit - now
+            self._next_submit = max(now, self._next_submit) + self.pause
+        if wait > 0:
+            time.sleep(wait)
 
     def login(self, user: str, password: str) -> bool:
         """Sign in (ESA Gaia archive style), which raises the per job time and row limits."""
@@ -117,9 +134,10 @@ class Tap:
         return retry(_go)
 
     def run_async(
-        self, adql: str, poll: float = 5.0, max_wait: float = 6 * 3600, maxrec: int | None = None
+        self, adql: str, poll: float = 5.0, max_wait: float = 3 * 3600, maxrec: int | None = None
     ) -> pd.DataFrame:
         def _go():
+            self._wait_turn()
             data = {"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv", "PHASE": "RUN", "QUERY": adql}
             if maxrec:
                 data["MAXREC"] = str(maxrec)
@@ -136,6 +154,8 @@ class Tap:
                 job_url = f"{self.base}/async/{job_url.rsplit('/', 1)[-1]}"
             try:
                 start = time.time()
+                running_since = None
+                last_note = start
                 delay = poll
                 while True:
                     phase = self.sess.get(f"{job_url}/phase", timeout=60).text.strip().upper()
@@ -147,13 +167,20 @@ class Tap:
                             # Not retried as is: the caller splits the query instead.
                             raise TapTimeout(detail)
                         raise RuntimeError(f"TAP job {phase}: {detail}")
-                    if time.time() - start > max_wait:
-                        raise TimeoutError(f"TAP job did not finish in {max_wait}s")
+                    now = time.time()
+                    if phase == "EXECUTING" and running_since is None:
+                        running_since = now
+                    if running_since is not None and now - running_since > self.exec_limit:
+                        # Our own limit: a job this slow is better split than waited on.
+                        raise TapTimeout(f"job still executing after {self.exec_limit / 60:.0f} min")
+                    if now - start > max_wait:
+                        raise TimeoutError(f"TAP job did not finish in {max_wait / 3600:.1f} h ({phase})")
+                    if now - last_note > 300:
+                        last_note = now
+                        log.info("TAP job %s: %s for %.0f min", job_url.rsplit("/", 1)[-1], phase, (now - start) / 60)
                     time.sleep(delay)
                     delay = min(delay * 1.5, 60)
-                res = self.sess.get(f"{job_url}/results/result", timeout=1800)
-                res.raise_for_status()
-                return pd.read_csv(io.BytesIO(res.content), low_memory=False)
+                return self._download_csv(f"{job_url}/results/result")
             finally:
                 # Always remove the job (finished, failed or abandoned) so nothing piles up
                 # in the account's job list or its 20 GB results quota.
@@ -163,6 +190,19 @@ class Tap:
                     pass
 
         return retry(_go, attempts=4, base_delay=30)
+
+    def _download_csv(self, url: str, deadline_s: float = 1800) -> pd.DataFrame:
+        """Fetch a result, giving up if the whole transfer takes longer than ``deadline_s``."""
+        start = time.time()
+        buf = io.BytesIO()
+        with self.sess.get(url, timeout=120, stream=True) as res:
+            res.raise_for_status()
+            for chunk in res.iter_content(chunk_size=1 << 20):
+                buf.write(chunk)
+                if time.time() - start > deadline_s:
+                    raise TimeoutError(f"result download took over {deadline_s / 60:.0f} min")
+        buf.seek(0)
+        return pd.read_csv(buf, low_memory=False)
 
     def _error(self, job_url: str) -> str:
         try:
