@@ -21,8 +21,10 @@ const SYSTEM_RANGE_PC = 0.05;
 const START_DEPTH = 9;
 const MAX_DEPTH = 25;
 const POINT_BUDGET = (navigator.deviceMemory ?? 4) >= 8 ? 6_000_000 : (navigator.deviceMemory ?? 4) <= 2 ? 1_500_000 : 3_000_000;
-// Auto exposure aims for about this many full brightness stars on a 1000x650 screen.
-const BRIGHT_TARGET = 2500;
+// Auto exposure aims for about this many full brightness stars over the whole sky
+// (about 2,500 on a 1000x650 screen at the default field of view).  It is computed
+// over the whole sky, not the screen, so turning the camera never changes it.
+const SKY_BRIGHT_TARGET = 23000;
 
 async function loadMeta(status) {
   for (;;) {
@@ -215,13 +217,10 @@ async function main() {
     placeObserver();
   };
 
-  // Stars on screen, with a histogram of their apparent magnitudes for auto exposure.
+  // Stars on screen (for the HUD).
   const frustum = new THREE.Frustum();
   let onScreen = 0;
-  const HIST_MIN = -10, HIST_STEP = 0.25, HIST_N = 160;
-  const hist = new Uint32Array(HIST_N);
   function countOnScreen(cam) {
-    hist.fill(0);
     if (!layers.stars) return 0;
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
@@ -247,7 +246,6 @@ async function main() {
         if (ground.visible && x * zen.x + y * zen.y + z * zen.z < 0) continue;
         if (!frustum.containsPoint(v.set(x, y, z))) continue;
         n++;
-        hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))]++;
       }
     }
     return n;
@@ -257,27 +255,64 @@ async function main() {
   let fps = 60;
   let depthTick = 0;
   let exposureGoal = shared.uStarMagLimit.value;
-  function updateExposureGoal(n) {
-    const target = BRIGHT_TARGET * (innerWidth * innerHeight) / 650000;
-    let acc = 0, goal = shared.uLoadLimit.value;
+  let deepestLoaded = shared.uLoadLimit.value;
+  let floorGoal = shared.uFloor.value;
+  const HIST_MIN = -10, HIST_STEP = 0.25, HIST_N = 160;
+  const hist = new Float64Array(HIST_N);
+  // Whole sky magnitude histogram of the loaded stars (sampled), independent of where the camera points.
+  function updateExposureGoal(cam) {
+    if (!layers.stars) return;
+    deepestLoaded = Math.max(deepestLoaded, shared.uLoadLimit.value);
+    hist.fill(0);
+    const total = Math.max(1, layers.stars.visiblePoints);
+    const stride = Math.max(1, Math.floor(total / 400_000));
+    const zen = ground.material.uniforms.uZenith.value;
+    for (const node of layers.stars.nodes.values()) {
+      if (!node.mesh || !node.mesh.visible) continue;
+      const p = node.tile.positions, mag = node.tile.absmag;
+      for (let i = 0, j = 0; i < mag.length; i += stride, j += 3 * stride) {
+        const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
+        const d2 = x * x + y * y + z * z;
+        if (d2 < 1e-14) continue;
+        // On the ground only the upper half of the sky counts; double it to stay comparable.
+        let w = stride;
+        if (ground.visible) {
+          if (x * zen.x + y * zen.y + z * zen.z < 0) continue;
+          w *= 2;
+        }
+        const m = mag[i] + 2.5 * Math.log10(d2 / 100);
+        hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))] += w;
+      }
+    }
+    let acc = 0, goal = deepestLoaded;
     for (let i = 0; i < HIST_N; i++) {
       acc += hist[i];
-      if (acc >= target) {
+      if (acc >= SKY_BRIGHT_TARGET) {
         goal = HIST_MIN + (i + 1) * HIST_STEP;
         break;
       }
     }
-    exposureGoal = Math.min(Math.max(goal, 1), shared.uLoadLimit.value);
-    // Faint dots: visible when sparse, dimmer when they would cover the screen.
+    goal = Math.min(Math.max(goal, 1), deepestLoaded);
+    // Ignore small wobbles so the exposure only moves when the surroundings really change.
+    if (Math.abs(goal - exposureGoal) > 0.35) exposureGoal = goal;
+    // Faint dots: visible when sparse, dimmer when they would cover the screen.  Uses the
+    // sky average density so it does not change as the camera turns.
+    let faint = 0;
+    const cut = Math.max(shared.uLoadLimit.value + 0.75, shared.uStarMagLimit.value + 4.55);
+    for (let i = 0; i < HIST_N && HIST_MIN + i * HIST_STEP < cut; i++) faint += hist[i];
+    const vfov = THREE.MathUtils.degToRad(camera.fov);
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
+    const screenSr = 4 * Math.asin(Math.sin(hfov / 2) * Math.sin(vfov / 2));
     const pixels = innerWidth * innerHeight * renderer.getPixelRatio() ** 2;
-    const coverage = (n * 6) / pixels;
-    shared.uFloor.value = Math.min(0.3, 0.12 / Math.max(coverage, 1e-6));
+    const coverage = (faint * (screenSr / (4 * Math.PI)) * 6) / pixels;
+    floorGoal = Math.min(0.3, 0.12 / Math.max(coverage, 1e-6));
   }
   function autoDepth(dt, now) {
     fps += (1 / Math.max(dt, 1e-3) - fps) * Math.min(1, dt * 2);
     const ref = shared.uStarMagLimit;
-    ref.value += (exposureGoal - ref.value) * Math.min(1, dt * 1.5);
+    ref.value += (exposureGoal - ref.value) * Math.min(1, dt * 0.6);
     shared.uExtMagLimit.value = ref.value + 6.5;
+    shared.uFloor.value += (floorGoal - shared.uFloor.value) * Math.min(1, dt * 0.6);
     if (now - depthTick < 1000 || !layers.stars || window.__starmapFixedDepth) return;
     depthTick = now;
     const depth = shared.uLoadLimit;
@@ -361,6 +396,7 @@ async function main() {
   // ---------------------------------------------------------------- loop
   let last = performance.now();
   let lastSlow = 0;
+  let lastExposure = 0;
   let systemCheck = 0;
   const v = new THREE.Vector3();
 
@@ -421,7 +457,10 @@ async function main() {
     if (now - lastSlow > 500) {
       lastSlow = now;
       onScreen = countOnScreen(cam);
-      updateExposureGoal(onScreen);
+      if (now - lastExposure > 1500) {
+        lastExposure = now;
+        updateExposureGoal(cam);
+      }
       ui.hud({
         position: formatDistance(Math.hypot(...cam)),
         speed: formatDistance((controls.zoomDist ?? controls.nearest) * controls.speedFactor) + '/s',
