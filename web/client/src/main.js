@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { Fetcher } from './fetcher.js';
+import { TileCache } from './tilecache.js';
+import { Prefetcher } from './prefetch.js';
 import { P2P } from './p2p.js';
 import { LayerLOD } from './lod.js';
 import { buildStarMesh } from './stars.js';
@@ -61,6 +63,8 @@ async function main() {
     // Faintest magnitude loaded so far (grows while the view is idle), and the intensity
     // of the faintest dots, lowered when the screen is crowded so it never washes out.
     uLoadLimit: { value: START_DEPTH },
+    // Extra depth while zoomed in with a narrow field of view (telescope mode).
+    uZoomBoost: { value: 0 },
     uFloor: { value: 0.3 },
     uPixelScale: { value: 1 },
     uNearFade: { value: 2e-7 },
@@ -78,7 +82,9 @@ async function main() {
   addEventListener('resize', resize);
   resize();
 
-  const fetcher = new Fetcher(meta.build);
+  const cache = new TileCache();
+  await cache.ready;
+  const fetcher = new Fetcher(meta.build, cache);
   let p2p = null;
   if (meta.p2p?.enabled && window.isSecureContext) {
     p2p = new P2P({ build: meta.build, iceServers: meta.p2p.iceServers, provider: fetcher });
@@ -90,20 +96,24 @@ async function main() {
   if (meta.layers.extended) {
     layers.extended = new LayerLOD({
       name: 'extended', meta: meta.layers.extended, fetcher, scene, buildMesh: buildExtendedMesh, shared,
-      magLimit: () => Math.max(15, shared.uLoadLimit.value + 6.5), sizeFactor: 0.6, budget: 600_000,
+      magLimit: () => Math.max(15, shared.uLoadLimit.value + 6.5) + shared.uZoomBoost.value, sizeFactor: 0.6, budget: 600_000,
     });
   }
   if (meta.layers.stars) {
     layers.stars = new LayerLOD({
       name: 'stars', meta: meta.layers.stars, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uLoadLimit.value, sizeFactor: 6, budget: POINT_BUDGET,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
     });
   }
+
+  // Fill the browser cache around home in the background whenever the viewer is idle.
+  const prefetcher = new Prefetcher({ fetcher, cache, meta });
 
   const milkyWay = createMilkyWay(shared);
   scene.add(milkyWay);
   const system = new SystemView(scene, shared);
   const controls = new FlightControls(camera, renderer.domElement);
+  controls.onFovChange = resize;
 
   // Start a few AU above the Sun looking towards the galactic centre, unless the URL says otherwise.
   controls.position = [0, -2.5e-5, 1.2e-5];
@@ -180,12 +190,18 @@ async function main() {
     controls.position = [...observer.pos];
     controls.quat.setFromRotationMatrix(m);
     controls.zoomDist = 2e-8;
+    controls.fovZoom = true;
     ground.material.uniforms.uZenith.value.copy(zenith);
     ground.visible = true;
     skyBtn.classList.add('active');
   }
   function leaveObserver() {
     observer = null;
+    controls.fovZoom = false;
+    if (camera.fov !== 60) {
+      camera.fov = 60;
+      resize();
+    }
     ground.visible = false;
     skyBtn.classList.remove('active');
   }
@@ -225,7 +241,7 @@ async function main() {
     camera.updateMatrixWorld();
     frustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     // Same visibility rule as the star shader: bright enough for the exposure, or within the loaded depth.
-    const cutoff = Math.max(shared.uLoadLimit.value + 0.75, shared.uStarMagLimit.value + 4.55);
+    const cutoff = Math.max(shared.uLoadLimit.value + shared.uZoomBoost.value + 0.75, shared.uStarMagLimit.value + 4.55);
     const zen = ground.material.uniforms.uZenith.value;
     const v = new THREE.Vector3();
     const box = new THREE.Box3();
@@ -251,10 +267,37 @@ async function main() {
     return n;
   }
 
+  // Deep sky objects visible on screen, using the same rules as their shader.
+  function countExtendedOnScreen(cam) {
+    if (!layers.extended) return 0;
+    const ref = shared.uExtMagLimit.value;
+    const pxScale = shared.uPixelScale.value / renderer.getPixelRatio();
+    const zen = ground.material.uniforms.uZenith.value;
+    const v = new THREE.Vector3();
+    let n = 0;
+    for (const node of layers.extended.nodes.values()) {
+      if (!node.mesh || !node.mesh.visible) continue;
+      const t = node.tile, p = t.positions;
+      for (let i = 0, j = 0; i < t.count; i++, j += 3) {
+        const k = t.kind[2 * i];
+        if (k === 6 || k > 16) continue;
+        const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
+        const d = Math.hypot(x, y, z);
+        const flux = Math.pow(2, -1.3287712 * (apparentMag(t.absmag[i], d) - ref));
+        const rpx = (t.radius[i] / Math.max(d, 1e-9)) * pxScale;
+        if (flux < 0.003 || (flux < 0.01 && rpx < 2)) continue;
+        if (ground.visible && x * zen.x + y * zen.y + z * zen.z < 0) continue;
+        if (frustum.containsPoint(v.set(x, y, z)) || rpx > 50) n++;
+      }
+    }
+    return n;
+  }
+
   // Auto exposure and auto depth.
   let fps = 60;
   let depthTick = 0;
   let exposureGoal = shared.uStarMagLimit.value;
+  let expRef = exposureGoal;
   let deepestLoaded = shared.uLoadLimit.value;
   let floorGoal = shared.uFloor.value;
   const HIST_MIN = -10, HIST_STEP = 0.25, HIST_N = 160;
@@ -309,16 +352,18 @@ async function main() {
   }
   function autoDepth(dt, now) {
     fps += (1 / Math.max(dt, 1e-3) - fps) * Math.min(1, dt * 2);
-    const ref = shared.uStarMagLimit;
-    ref.value += (exposureGoal - ref.value) * Math.min(1, dt * 0.6);
-    shared.uExtMagLimit.value = ref.value + 6.5;
+    expRef += (exposureGoal - expRef) * Math.min(1, dt * 0.6);
+    // A narrow field gathers fainter light, like a telescope.
+    const boost = shared.uZoomBoost.value * 0.75;
+    shared.uStarMagLimit.value = expRef + boost;
+    shared.uExtMagLimit.value = expRef + 6.5 + boost;
     shared.uFloor.value += (floorGoal - shared.uFloor.value) * Math.min(1, dt * 0.6);
     if (now - depthTick < 1000 || !layers.stars || window.__starmapFixedDepth) return;
     depthTick = now;
     const depth = shared.uLoadLimit;
     const busy = layers.stars.pending > 0 || fetcher.queue.length > 0;
-    if (fps < 24 && depth.value > 7) depth.value -= 0.5;
-    else if (!busy && fps > 40 && layers.stars.loadedPoints < POINT_BUDGET * 0.9 && depth.value < MAX_DEPTH) depth.value += 0.25;
+    if (fps < 20 && depth.value > 7) depth.value -= 0.5;
+    else if (!busy && fps > 30 && layers.stars.visiblePoints < POINT_BUDGET * 0.9 && depth.value < MAX_DEPTH) depth.value += 0.25;
   }
 
   // What the camera is looking at: the system it is in, else a typical distance of the
@@ -373,17 +418,21 @@ async function main() {
     let best = null;
     let bestScore = Infinity;
     for (const [name, lod] of Object.entries(layers)) {
-      const limit = name === 'stars' ? Math.min(shared.uLoadLimit.value, shared.uStarMagLimit.value + 3) : shared.uExtMagLimit.value;
+      const limit = name === 'stars' ? Math.min(shared.uLoadLimit.value + shared.uZoomBoost.value, shared.uStarMagLimit.value + 3) : shared.uExtMagLimit.value;
       for (const o of lod.visibleObjects(cam)) {
         const cw = m[3] * o.x + m[7] * o.y + m[11] * o.z + m[15];
         if (cw <= 0) continue;
         const sx = ((m[0] * o.x + m[4] * o.y + m[8] * o.z + m[12]) / cw * 0.5 + 0.5) * w;
         const sy = (1 - ((m[1] * o.x + m[5] * o.y + m[9] * o.z + m[13]) / cw * 0.5 + 0.5)) * h;
         const dpx = Math.hypot(sx - px, sy - py);
-        if (dpx > 24) continue;
-        const mag = apparentMag(o.absmag, Math.hypot(o.x, o.y, o.z));
-        if (mag > limit + 1) continue;
-        const score = dpx + (mag - limit) * 2.5;
+        const dist = Math.hypot(o.x, o.y, o.z);
+        // Extended objects can be clicked anywhere on their visible disc.
+        const rpx = o.radius ? (o.radius / Math.max(dist, 1e-12)) * (shared.uPixelScale.value / renderer.getPixelRatio()) : 0;
+        if (o.kind === 6 || o.kind > 16) continue;
+        if (dpx > Math.max(24, rpx * 0.8)) continue;
+        const mag = apparentMag(o.absmag, dist);
+        if (mag > limit + 1 && rpx < 5) continue;
+        const score = (rpx > 24 ? (dpx / rpx) * 24 + 12 : dpx) + Math.min(0, mag - limit) * 2.5;
         if (score < bestScore) {
           bestScore = score;
           best = { layer: name, node: o.node, i: o.i };
@@ -397,6 +446,8 @@ async function main() {
   let last = performance.now();
   let lastSlow = 0;
   let lastExposure = 0;
+  const viewFrustum = new THREE.Frustum();
+  const cullBox = new THREE.Box3();
   let systemCheck = 0;
   const v = new THREE.Vector3();
 
@@ -424,7 +475,20 @@ async function main() {
     }
     autoDepth(dt, now);
 
-    for (const lod of Object.values(layers)) lod.update(cam, now);
+    // Telescope mode: only load what is inside the (narrow) view.
+    shared.uZoomBoost.value = camera.fov < 59.9 ? 5 * Math.log10(60 / camera.fov) : 0;
+    let cull = null;
+    if (camera.fov < 40) {
+      camera.updateMatrixWorld();
+      viewFrustum.setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      cull = (center, half) => {
+        cullBox.min.set(center[0] - half - cam[0], center[1] - half - cam[1], center[2] - half - cam[2]);
+        cullBox.max.set(center[0] + half - cam[0], center[1] + half - cam[1], center[2] + half - cam[2]);
+        return viewFrustum.intersectsBox(cullBox);
+      };
+    }
+    for (const lod of Object.values(layers)) lod.update(cam, now, cull);
+    if (!layers.stars?.pending && !layers.extended?.pending) prefetcher.tick();
     milkyWay.update(cam, camera);
     if (ground.visible) ground.update(camera);
 
@@ -457,6 +521,7 @@ async function main() {
     if (now - lastSlow > 500) {
       lastSlow = now;
       onScreen = countOnScreen(cam);
+      const extOnScreen = countExtendedOnScreen(cam);
       if (now - lastExposure > 1500) {
         lastExposure = now;
         updateExposureGoal(cam);
@@ -465,10 +530,14 @@ async function main() {
         position: formatDistance(Math.hypot(...cam)),
         speed: formatDistance((controls.zoomDist ?? controls.nearest) * controls.speedFactor) + '/s',
         onScreen,
+        extOnScreen,
         customDate: ui.settings.dateMs != null,
         stars: layers.stars?.visiblePoints ?? 0,
         extended: layers.extended?.visiblePoints ?? 0,
         tiles: (layers.stars?.visibleNodes ?? 0) + (layers.extended?.visibleNodes ?? 0),
+        depth: shared.uLoadLimit.value,
+        loading: (layers.stars?.pending ?? 0) > 0,
+        cached: cache.db ? formatBytes(Math.max(0, cache.bytes)) : 'off',
         server: formatBytes(fetcher.stats.bytesFromServer),
         peersBytes: p2p ? formatBytes(p2p.stats.bytesFromPeers) : 'off',
         peers: p2p ? p2p.stats.peers : 0,
@@ -486,7 +555,7 @@ async function main() {
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
-  window.__starmap = { goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
+  window.__starmap = { cache, prefetcher, goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
 }
 
 main();

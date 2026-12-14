@@ -52,7 +52,8 @@ export class LayerLOD {
     return { d, m, size };
   }
 
-  update(cam, now) {
+  // cull(center, half) -> false skips a cube that is outside the view (telescope mode).
+  update(cam, now, cull = null) {
     this.frame++;
     const limit = this.magLimit() + MAG_MARGIN;
     const root = this.nodes.get('r');
@@ -82,6 +83,7 @@ export class LayerLOD {
         if (dc < nearest) nearest = this._nearestIn(node, cam, nearest);
       }
       for (const child of node.children) {
+        if (cull && !cull(child.center, child.half)) continue;
         const s = this._score(child, cam);
         if (s.m < limit || s.size > this.sizeFactor) {
           child.priority = s.m - 3 * Math.log2(1 + s.size);
@@ -109,7 +111,7 @@ export class LayerLOD {
     }
     this.visiblePoints = visible;
     this.visibleNodes = wanted.length;
-    if (this.loadedPoints > this.budget * 1.6) this._evict(wantedSet, now);
+    if (this.loadedPoints > this.budget * 1.25) this._evict(wantedSet, now);
     this.fetcher.cancel((layer, key) => {
       if (layer !== this.name) return false;
       const n = this.nodes.get(key);
@@ -161,7 +163,7 @@ export class LayerLOD {
     );
     cands.sort((a, b) => a.lastWanted - b.lastWanted || b.key.length - a.key.length);
     for (const n of cands) {
-      if (this.loadedPoints <= this.budget * 1.2) break;
+      if (this.loadedPoints <= this.budget) break;
       this._unload(n);
     }
   }
@@ -211,10 +213,13 @@ export class LayerLOD {
   *visibleObjects(cam) {
     for (const n of this.nodes.values()) {
       if (!n.mesh || !n.mesh.visible) continue;
-      const p = n.tile.positions;
+      const t = n.tile, p = t.positions;
       const cx = -cam[0], cy = -cam[1], cz = -cam[2];
       for (let i = 0, j = 0; j < p.length; i++, j += 3) {
-        yield { node: n, i, x: p[j] + cx, y: p[j + 1] + cy, z: p[j + 2] + cz, absmag: n.tile.absmag[i] };
+        yield {
+          node: n, i, x: p[j] + cx, y: p[j + 1] + cy, z: p[j + 2] + cz, absmag: t.absmag[i],
+          radius: t.radius ? t.radius[i] : 0, kind: t.kind ? t.kind[2 * i] : -1,
+        };
       }
     }
   }

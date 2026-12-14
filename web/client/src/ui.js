@@ -99,7 +99,9 @@ export function setupUI() {
       $('hud').innerHTML =
         `<div><b>${h.position}</b> from the Sun</div>` +
         `<div>speed ${h.speed}${h.system ? ` &middot; near ${escapeHtml(h.system)}` : ''}</div>` +
-        `<div><b>${h.onScreen.toLocaleString()}</b> stars on screen &middot; ${h.stars.toLocaleString()} loaded &middot; ${h.extended.toLocaleString()} deep sky &middot; ${h.tiles} tiles</div>` +
+        `<div>On screen: <b>${h.onScreen.toLocaleString()}</b> stars &middot; <b>${h.extOnScreen.toLocaleString()}</b> galaxies, clusters and nebulae</div>` +
+        `<div>Loaded: ${h.stars.toLocaleString()} stars to magnitude ${h.depth.toFixed(1)}${h.loading ? ' (loading)' : ''} &middot; ${h.extended.toLocaleString()} deep sky</div>` +
+        `<div>Saved in this browser: ${h.cached}</div>` +
         (h.customDate ? `<div>${new Date(h.simTime).toISOString().slice(0, 16).replace('T', ' ')} UTC</div>` : '');
     },
     showObject(obj, extra = {}) {

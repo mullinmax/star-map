@@ -24,6 +24,8 @@ export class FlightControls {
     // () => distance in pc to what is in the middle of the view, or null.  Asked at the
     // start of each scroll gesture so a zoom moves the camera by a matching amount.
     this.focus = null;
+    this.fovZoom = false;
+    this.onFovChange = null;
     this.lastZoom = 0;
     this._bind();
   }
@@ -101,6 +103,15 @@ export class FlightControls {
   // otherwise the camera dollies towards a focus point `zoomDist` ahead.
   zoom(steps) {
     this.flight = null;
+    if (this.fovZoom) {
+      // Standing on Earth: zoom like a telescope by narrowing the field of view.
+      const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), 60);
+      if (fov !== this.camera.fov) {
+        this.camera.fov = fov;
+        this.onFovChange?.();
+      }
+      return;
+    }
     const k = Math.pow(1.2, steps);
     if (this.target) {
       const t = this.target.pos;
