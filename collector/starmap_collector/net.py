@@ -84,8 +84,10 @@ class Tap:
     def login(self, user: str, password: str) -> bool:
         """Sign in (ESA Gaia archive style), which raises the per job time and row limits."""
         try:
+            # The login lives next to the TAP endpoint: .../tap-server/login, not .../tap-server/tap/login.
+            root = self.base[: -len("/tap")] if self.base.endswith("/tap") else self.base
             r = self.sess.post(
-                f"{self.base}/login",
+                f"{root}/login",
                 data={"username": user, "password": password},
                 headers={"Accept": "text/plain"},
                 timeout=60,

@@ -51,3 +51,20 @@ def test_glade_normalise():
     out = glade.normalise_chunk(df, 0)
     assert len(out) == 2 and out["name"].iloc[0] == "NGC0224"
     assert np.allclose(np.linalg.norm(out[["nx", "ny", "nz"]].to_numpy(), axis=1), 1, atol=1e-5)
+
+
+def test_tap_login_url():
+    from starmap_collector.net import Tap
+
+    class Sess:
+        def post(self, url, **kw):
+            self.url = url
+
+            class R:
+                status_code = 200
+
+            return R()
+
+    s = Sess()
+    assert Tap("https://gea.esac.esa.int/tap-server/tap", s).login("u", "p")
+    assert s.url == "https://gea.esac.esa.int/tap-server/login"
