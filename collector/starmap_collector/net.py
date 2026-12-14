@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import re
+from html import unescape
 import logging
 import time
 import xml.etree.ElementTree as ET
@@ -14,6 +16,13 @@ import requests
 log = logging.getLogger(__name__)
 
 USER_AGENT = "star-map-collector/1.0 (+https://github.com/mullinmax/star-map)"
+
+
+def _page_text(html: str) -> str:
+    """Readable text of an HTML error page (servlet containers put the reason in <body>)."""
+    text = re.sub(r"(?is)<(style|script|head)\b.*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    return " ".join(unescape(text).split())
 
 
 class TapTimeout(Exception):
@@ -86,7 +95,7 @@ class Tap:
             log.warning("TAP login failed: %s", exc)
             return False
         if not ok:
-            detail = " ".join(r.text.split())[:300]
+            detail = _page_text(r.text)[:600]
             log.warning(
                 "TAP login failed: HTTP %d %s: %s (user %r, password of %d characters)",
                 r.status_code, r.reason, detail, user, len(password),
