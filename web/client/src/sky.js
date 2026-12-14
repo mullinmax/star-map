@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { keplerPosition } from './system.js';
+import { COMMON } from './shaders.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const J2000_MS = Date.UTC(2000, 0, 1, 12);
@@ -51,6 +52,7 @@ export function earthPosition(sun, ms) {
 }
 
 const fragmentShader = /* glsl */ `
+${COMMON}
 uniform vec3 uZenith;
 uniform mat3 uCamRot;
 uniform float uTanHalfFov;
@@ -59,14 +61,19 @@ varying vec2 vNdc;
 void main() {
   vec3 rd = normalize(uCamRot * vec3(vNdc.x * uTanHalfFov * uAspect, vNdc.y * uTanHalfFov, -1.0));
   float alt = dot(rd, uZenith);
-  if (alt >= 0.0) {
-    // Faint airglow just above the horizon.
-    float glow = exp(-alt * 25.0) * 0.06;
-    gl_FragColor = vec4(vec3(0.25, 0.35, 0.55) * glow, glow);
+  // A dark site: distant hills as a silhouette (seamless around the compass), no lights.
+  vec3 e1 = normalize(cross(uZenith, abs(uZenith.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+  vec2 az = normalize(vec2(dot(rd, e1), dot(rd, cross(uZenith, e1))) + 1e-6);
+  float ridge = 0.004 + 0.02 * vnoise(az * 2.6 + 5.0) + 0.008 * vnoise(az * 9.0 + 1.7);
+  if (alt >= ridge) {
+    // Airglow: a faint green grey band hugging the horizon, with a touch of the
+    // extinction that dims (but never hides) stars seen through that much air.
+    float glow = exp(-(alt - ridge) * 16.0);
+    gl_FragColor = vec4(vec3(0.5, 0.75, 0.55) * glow * 0.045, glow * 0.25);
     return;
   }
-  float shade = 0.035 + 0.02 * exp(alt * 8.0);
-  gl_FragColor = vec4(vec3(0.6, 0.65, 0.55) * shade, 1.0);
+  float shade = 0.009 + 0.008 * exp((alt - ridge) * 10.0);
+  gl_FragColor = vec4(vec3(0.8, 0.9, 1.0) * shade, 1.0);
 }
 `;
 
@@ -88,6 +95,10 @@ export function createGround() {
     depthTest: false,
     depthWrite: false,
     transparent: true,
+    // Premultiplied, so the airglow can add light with almost no veil over the stars.
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
   mesh.frustumCulled = false;

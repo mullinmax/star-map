@@ -15,6 +15,7 @@ import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, observerFrame } from './sky.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
 import { setupNav } from './nav.js';
+import { createPost } from './post.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
@@ -53,6 +54,8 @@ async function main() {
   renderer.setSize(innerWidth, innerHeight);
   renderer.setClearColor(0x000000);
   document.getElementById('app').appendChild(renderer.domElement);
+  // Everything is drawn in scene linear HDR and developed by the post chain.
+  const post = createPost(renderer);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1e-14, 1e12);
@@ -69,6 +72,9 @@ async function main() {
     uZoomBoost: { value: 0 },
     uFloor: { value: 0.3 },
     uPixelScale: { value: 1 },
+    // Star images are sized in CSS pixels; the largest sprite the GPU allows caps the glare.
+    uDpr: { value: 1 },
+    uMaxPoint: { value: renderer.getContext().getParameter(renderer.getContext().ALIASED_POINT_SIZE_RANGE)[1] },
     uNearFade: { value: 2e-7 },
     uHide: { value: new THREE.Vector4(0, 0, 0, 999) },
     // Camera position split into float32 high + low parts (see tiles.splitHiLo).
@@ -77,6 +83,8 @@ async function main() {
   };
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight);
+    post.setSize();
+    shared.uDpr.value = renderer.getPixelRatio();
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     shared.uPixelScale.value = (innerHeight * renderer.getPixelRatio()) / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
@@ -111,7 +119,7 @@ async function main() {
   // Fill the browser cache around home in the background whenever the viewer is idle.
   const prefetcher = new Prefetcher({ fetcher, cache, meta });
 
-  const milkyWay = createMilkyWay(shared);
+  const milkyWay = createMilkyWay(shared, post.tier);
   scene.add(milkyWay);
   const system = new SystemView(scene, shared);
   const controls = new FlightControls(camera, renderer.domElement);
@@ -587,7 +595,7 @@ async function main() {
       if (starsMeta) p2p.setCell(keyForPoint(cam, starsMeta.root_half, 10));
     }
 
-    renderer.render(scene, camera);
+    post.render(scene, camera);
 
     const labels = groups.labels(cam);
     if (selected) labels.push({ name: selected.name, pos: [selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]], cls: 'sel' });
