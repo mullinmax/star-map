@@ -61,4 +61,11 @@ GALAXY_MPC = {
     "NGC1569": 3.4,
     "NGC3109": 1.3,
     "NGC4214": 2.9,
+    # Virgo cluster Messier galaxies whose redshift is too small (or negative) to use.
+    "NGC4406": 16.8,  # M86
+    "NGC4552": 15.3,  # M89
+    "NGC4569": 16.8,  # M90
+    "NGC4548": 16.0,  # M91
+    "NGC4192": 16.5,  # M98
+    "NGC4621": 14.9,  # M59
 }

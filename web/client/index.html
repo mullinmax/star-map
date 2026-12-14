@@ -24,6 +24,7 @@
 
     <div id="buttons">
       <button id="home-btn" title="Back to the Sun (H)">Home</button>
+      <button id="groups-toggle" title="Constellations, space probe maps and the real stars of famous stories">Star groups</button>
       <button id="sky-btn" title="The night sky from your location">Sky from here</button>
       <button id="settings-toggle" title="Date for planet positions and the sky">Date</button>
       <button id="help-toggle" title="Controls">Controls</button>
@@ -40,7 +41,24 @@
       <p><b>Zoom</b> scroll moves you toward or away from what you are looking at (or the selection). Movement speed follows the zoom level &middot; <b>Orbit</b> right drag around the selection</p>
       <p><b>Select</b> click &middot; <b>Fly to</b> double click or search &middot; <b>Home</b> H</p>
       <p>Speed adapts to the nearest object, so the same keys work from planets to superclusters.</p>
+      <p><b>Star groups</b>: pick a constellation or story, then flip between From Earth and In 3D. Right drag orbits the group in 3D.</p>
       <p><b>Sky from here</b>: scroll zooms like a telescope, loading fainter stars in the patch you are looking at.</p>
+    </div>
+
+    <div id="groups" class="panel">
+      <select id="group-select" aria-label="Star group"></select>
+      <div id="group-body">
+        <h2 id="group-title"></h2>
+        <p id="group-desc"></p>
+        <div id="group-stats"></div>
+        <div class="group-views">
+          <button id="group-earth" title="Look out from the centre of the Earth: how the group looks in our sky">From Earth</button>
+          <button id="group-3d" title="See the group from the side, to show how far apart its members really are. Right drag to orbit">In 3D</button>
+        </div>
+        <div id="group-hint"></div>
+        <ul id="group-members"></ul>
+        <button id="group-clear" class="small">Hide group</button>
+      </div>
     </div>
 
     <div id="info" class="panel"></div>

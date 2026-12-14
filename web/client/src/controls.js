@@ -25,6 +25,7 @@ export class FlightControls {
     // start of each scroll gesture so a zoom moves the camera by a matching amount.
     this.focus = null;
     this.fovZoom = false;
+    this.maxFov = 60;
     this.onFovChange = null;
     this.lastZoom = 0;
     this._bind();
@@ -105,7 +106,7 @@ export class FlightControls {
     this.flight = null;
     if (this.fovZoom) {
       // Standing on Earth: zoom like a telescope by narrowing the field of view.
-      const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), 60);
+      const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), Math.max(this.maxFov, 60));
       if (fov !== this.camera.fov) {
         this.camera.fov = fov;
         this.onFovChange?.();
@@ -159,9 +160,45 @@ export class FlightControls {
     this.flight = { start, p, d0, stopDist, startQuat, endQuat, t: 0, dur };
   }
 
+  // Animated flight to an exact position, orientation and field of view.
+  flyToView({ pos, quat, fov = null, target = null, onDone = null }) {
+    const start = [...this.position];
+    const d0 = Math.hypot(pos[0] - start[0], pos[1] - start[1], pos[2] - start[2]);
+    const dur = 1.5 + Math.min(2.5, Math.abs(Math.log10(Math.max(d0, 1e-12) / 1e-6)) * 0.12);
+    this.target = target;
+    this.flight = {
+      view: true, start, end: [...pos], d0, startQuat: this.quat.clone(), endQuat: quat.clone(),
+      fov0: this.camera.fov, fov1: fov, t: 0, dur, onDone,
+    };
+  }
+
+  _updateViewFlight(f, dt) {
+    f.t = Math.min(1, f.t + dt / f.dur);
+    const s = f.t * f.t * (3 - 2 * f.t);
+    const turn = Math.min(1, f.t * 1.6);
+    this.quat.slerpQuaternions(f.startQuat, f.endQuat, turn * turn * (3 - 2 * turn));
+    // Remaining distance shrinks logarithmically, so a jump across the galaxy still lands gently.
+    const ld = Math.log(Math.max(f.d0, 1e-15)) * (1 - s) + Math.log(Math.max(f.d0 * 1e-7, 1e-15)) * s;
+    const rem = f.t >= 1 ? 0 : Math.exp(ld);
+    const k = f.d0 > 0 ? rem / f.d0 : 0;
+    this.position = f.end.map((e, i) => e + (f.start[i] - e) * k);
+    this.zoomDist = Math.max(rem, 1e-9);
+    if (f.fov1 != null && f.fov1 !== f.fov0) {
+      this.camera.fov = f.fov0 + (f.fov1 - f.fov0) * s;
+      this.onFovChange?.();
+    }
+    if (f.t >= 1) {
+      this.flight = null;
+      if (this.target) this.zoomDist = Math.hypot(...this.target.pos.map((t, i) => t - this.position[i]));
+      f.onDone?.();
+    }
+  }
+
   update(dt) {
     const f = this.flight;
-    if (f) {
+    if (f?.view) {
+      this._updateViewFlight(f, dt);
+    } else if (f) {
       f.t = Math.min(1, f.t + dt / f.dur);
       const turn = Math.min(1, f.t * 3);
       this.quat.slerpQuaternions(f.startQuat, f.endQuat, turn * turn * (3 - 2 * turn));
