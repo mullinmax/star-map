@@ -5,10 +5,17 @@
 // its members really are).
 
 import * as THREE from 'three';
-import { formatDistance } from './ui.js';
+import { formatDistance, panels, isSheetMode } from './ui.js';
+import { icon } from './icons.js';
 import { icrsToGal } from './sky.js';
 
 const CATEGORY_ORDER = ['Stories', 'Space probes', 'Science', 'Asterisms', 'Zodiac', 'Northern constellations', 'Southern constellations'];
+// Icon of each category tab.
+const CATEGORY_ICON = {
+  Stories: 'book', 'Space probes': 'probe', Science: 'telescope', Asterisms: 'asterism',
+  Zodiac: 'zodiac', 'Northern constellations': 'north', 'Southern constellations': 'south',
+};
+const KIND_ICON = { star: 'star', sun: 'sun', pulsar: 'pulsar', blackhole: 'blackhole', browndwarf: 'browndwarf', galaxy: 'galaxy', dso: 'deepsky' };
 const KIND_LABEL = {
   star: 'Star', sun: 'The Sun', pulsar: 'Pulsar', blackhole: 'Black hole', browndwarf: 'Brown dwarf',
   galaxy: 'Galaxy', dso: 'Deep sky object',
@@ -107,40 +114,151 @@ export class StarGroups {
   }
 
   _bindUI() {
+    this.category = CATEGORY_ORDER[0];
+    this.viewMode = null; // 'earth' | '3d' once a view button was used
     $('groups-toggle').addEventListener('click', async () => {
-      const panel = $('groups');
-      panel.classList.toggle('open');
-      $('groups-toggle').classList.toggle('active', panel.classList.contains('open') || !!this.active);
-      if (panel.classList.contains('open') && !this.groups) await this.load();
+      // On a phone a shown group opens at its peek: title and the two view buttons.
+      panels.toggle('groups', this.active ? 'peek' : 'full');
+      if (panels.isOpen('groups') && !this.groups) await this.load();
     });
-    $('group-select').addEventListener('change', (e) => this.show(e.target.value || null));
     $('group-earth').addEventListener('click', () => this.viewFromEarth());
     $('group-3d').addEventListener('click', () => this.view3D());
-    $('group-clear').addEventListener('click', () => {
-      $('group-select').value = '';
-      this.show(null);
+    $('group-clear').addEventListener('click', () => this.show(null));
+    // Back to the list; the group stays on the sky until it is hidden.
+    $('group-back').addEventListener('click', () => this._setDetail(false));
+    $('group-filter').addEventListener('input', () => this._renderPicker());
+    $('group-cats').addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      this.category = b.dataset.cat;
+      $('group-filter').value = '';
+      this._renderPicker();
+      $('group-grid').parentElement.parentElement.scrollTop = 0;
+    });
+    $('group-grid').addEventListener('click', async (e) => {
+      const b = e.target.closest('.tile');
+      if (!b) return;
+      await this.show(b.dataset.id);
+      // Picking a group goes straight to how it looks in our sky.
+      this.viewFromEarth();
     });
   }
 
   async load() {
-    const sel = $('group-select');
-    sel.innerHTML = '<option value="">Loading...</option>';
-    const data = (await import('./groups.json')).default;
+    if (this.groups) return;
+    this._loading ??= import('./groups.json');
+    const data = (await this._loading).default;
     this.groups = new Map(data.groups.map((g) => [g.id, g]));
-    const byCat = new Map(CATEGORY_ORDER.map((c) => [c, []]));
+    this.byCat = new Map(CATEGORY_ORDER.map((c) => [c, []]));
     for (const g of data.groups) {
-      if (!byCat.has(g.category)) byCat.set(g.category, []);
-      byCat.get(g.category).push(g);
+      if (!this.byCat.has(g.category)) this.byCat.set(g.category, []);
+      this.byCat.get(g.category).push(g);
     }
-    let html = '<option value="">Choose a group...</option>';
-    for (const [cat, list] of byCat) {
-      if (!list.length) continue;
-      html += `<optgroup label="${escapeHtml(cat)}">`;
-      for (const g of list) html += `<option value="${escapeHtml(g.id)}">${escapeHtml(g.title)}</option>`;
-      html += '</optgroup>';
+    for (const [c, list] of this.byCat) if (!list.length) this.byCat.delete(c);
+    if (!this.byCat.has(this.category)) this.category = this.byCat.keys().next().value;
+    this._renderPicker();
+  }
+
+  // Category chips and the grid of groups.  Typing searches every category.
+  _renderPicker() {
+    if (!this.groups) return;
+    const q = $('group-filter').value.trim().toLowerCase();
+    $('group-cats').innerHTML = [...this.byCat.keys()]
+      .map((c) => {
+        const ic = CATEGORY_ICON[c] || 'groups';
+        return `<button type="button" role="tab" data-cat="${escapeHtml(c)}" aria-selected="${!q && c === this.category}" aria-label="${escapeHtml(c)}" data-tip="${escapeHtml(c)}">${icon(ic)}</button>`;
+      })
+      .join('');
+    const tile = (g) => {
+      const fig = this._thumb(g) || this._mapThumb(g);
+      return `<button type="button" class="tile${this.active === g ? ' on' : ''}" data-id="${escapeHtml(g.id)}"><span class="fig">${fig}</span>${escapeHtml(g.title)}</button>`;
+    };
+    let html = '';
+    if (q) {
+      for (const [c, list] of this.byCat) {
+        const hits = list.filter((g) => g.title.toLowerCase().includes(q) || g.members.some((m) => m.n.toLowerCase().includes(q)));
+        if (hits.length) html += `<h3>${escapeHtml(c)}</h3>${hits.map(tile).join('')}`;
+      }
+      html ||= '<div class="none">No group by that name</div>';
+    } else {
+      const list = this.byCat.get(this.category) || [];
+      html = `<h3>${escapeHtml(this.category)}<span>${list.length}</span></h3>${list.map(tile).join('')}`;
     }
-    sel.innerHTML = html;
-    if (this.active) sel.value = this.active.id;
+    $('group-grid').innerHTML = html;
+  }
+
+  // A small picture of the stick figure as it appears in the sky (north up), or
+  // null when the group has no lines or is spread too wide to draw flat.
+  _thumb(g) {
+    if (g._thumb !== undefined) return g._thumb;
+    g._thumb = null;
+    if (!g.lines.length) return null;
+    const dirs = g.members.map((m) => new THREE.Vector3(...m.p)).map((v) => (v.lengthSq() > 1e-12 ? v.normalize() : null));
+    const centre = dirs.reduce((s, v) => (v ? s.add(v) : s), new THREE.Vector3()).normalize();
+    if (dirs.some((v) => v && v.dot(centre) < 0.5)) return null;
+    const north = icrsToGal([0, 0, 1]);
+    let up = north.clone().addScaledVector(centre, -north.dot(centre));
+    if (up.lengthSq() < 1e-6) up = new THREE.Vector3(0, 0, 1).addScaledVector(centre, -centre.z);
+    up.normalize();
+    const right = new THREE.Vector3().crossVectors(centre, up).normalize();
+    const pts = dirs.map((v) => (v ? [v.dot(right) / v.dot(centre), -v.dot(up) / v.dot(centre)] : null));
+    const used = pts.filter(Boolean);
+    const xs = used.map((p) => p[0]), ys = used.map((p) => p[1]);
+    const x0 = Math.min(...xs), y0 = Math.min(...ys);
+    const span = Math.max(Math.max(...xs) - x0, Math.max(...ys) - y0, 1e-6);
+    const k = 48 / span;
+    const ox = 6 + (48 - (Math.max(...xs) - x0) * k) / 2, oy = 6 + (48 - (Math.max(...ys) - y0) * k) / 2;
+    const at = (p) => [(ox + (p[0] - x0) * k).toFixed(1), (oy + (p[1] - y0) * k).toFixed(1)];
+    let svg = '<svg class="thumb" viewBox="0 0 60 60" aria-hidden="true">';
+    for (const [a, b] of g.lines) {
+      if (!pts[a] || !pts[b]) continue;
+      const [x1, y1] = at(pts[a]), [x2, y2] = at(pts[b]);
+      svg += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    }
+    g.members.forEach((m, i) => {
+      if (!pts[i]) return;
+      const [x, y] = at(pts[i]);
+      // Brighter stars draw larger.
+      const r = Math.min(2.6, Math.max(1, 2.7 - (m.mag ?? 3) * 0.4));
+      svg += `<circle cx="${x}" cy="${y}" r="${r.toFixed(1)}"/>`;
+    });
+    return (g._thumb = svg + '</svg>');
+  }
+
+  // For groups spread over the whole sky: a little map of the galactic plane around
+  // the Sun (centre), with distance on a log scale so near and far both show.
+  _mapThumb(g) {
+    if (g._map) return g._map;
+    const far = g.members.map((m) => Math.hypot(...m.p)).filter((d) => d > 1e-6).map(Math.log10);
+    const lo = Math.min(...far), hi = Math.max(...far);
+    const at = (m) => {
+      const d = Math.hypot(...m.p);
+      if (d <= 1e-6) return [30, 30];
+      const r = 7 + 19 * (hi > lo ? (Math.log10(d) - lo) / (hi - lo) : 0.6);
+      const l = Math.atan2(m.p[1], m.p[0]);
+      return [30 - r * Math.sin(l), 30 - r * Math.cos(l)];
+    };
+    const pts = g.members.map(at);
+    let svg = '<svg class="thumb map" viewBox="0 0 60 60" aria-hidden="true"><circle class="ring" cx="30" cy="30" r="27.5"/><circle class="ring" cx="30" cy="30" r="14"/>';
+    for (const [a, b] of g.lines) svg += `<line x1="${pts[a][0].toFixed(1)}" y1="${pts[a][1].toFixed(1)}" x2="${pts[b][0].toFixed(1)}" y2="${pts[b][1].toFixed(1)}"/>`;
+    svg += '<circle class="sun" cx="30" cy="30" r="2.2"/>';
+    g.members.forEach((m, i) => {
+      if (m.k !== 'sun') svg += `<circle class="${m.k}" cx="${pts[i][0].toFixed(1)}" cy="${pts[i][1].toFixed(1)}" r="1.7"/>`;
+    });
+    return (g._map = svg + '</svg>');
+  }
+
+  // Switch the panel between the list of groups and the chosen group.
+  _setDetail(on) {
+    $('groups').classList.toggle('detail', on);
+    if (!on) this._renderPicker();
+    $('groups').querySelector('.sheet-body').scrollTop = 0;
+  }
+
+  _setViewMode(mode) {
+    this.viewMode = mode;
+    $('group-earth').setAttribute('aria-pressed', String(mode === 'earth'));
+    $('group-3d').setAttribute('aria-pressed', String(mode === '3d'));
   }
 
   async show(id) {
@@ -148,8 +266,10 @@ export class StarGroups {
     const g = id ? this.groups.get(id) : null;
     this.active = g;
     this.focus = -1;
-    $('group-body').style.display = g ? 'block' : 'none';
-    $('groups-toggle').classList.toggle('active', !!g || $('groups').classList.contains('open'));
+    this._setViewMode(null);
+    $('group-hint').textContent = '';
+    $('groups-toggle').classList.toggle('active', !!g);
+    this._setDetail(!!g);
     if (!g) {
       this.points.visible = this.lines.visible = false;
       return;
@@ -210,20 +330,28 @@ export class StarGroups {
     $('group-title').textContent = g.title;
     const d = g.members.filter((m) => m.k !== 'sun').map((m) => Math.hypot(...m.p));
     const what = g.constellation ? `${g.members.length} stars in the stick figure` : `${g.members.length} objects`;
-    const range = d.length ? `, ${formatDistance(Math.min(...d))} to ${formatDistance(Math.max(...d))} from the Sun` : '';
+    const range = d.length ? `${formatDistance(Math.min(...d))} to ${formatDistance(Math.max(...d))}` : '';
     $('group-desc').textContent = g.desc || '';
-    $('group-hint').textContent = '';
-    $('group-stats').textContent = what + range;
+    $('group-stats').innerHTML =
+      `<span title="${what}">${icon(g.constellation ? 'star' : 'groups')}${g.members.length}</span>` +
+      (range ? `<span title="Distance from the Sun">${icon('distance')}${range}</span>` : '');
     const list = $('group-members');
     list.innerHTML = '';
     g.members.forEach((m, i) => {
       const li = document.createElement('li');
-      if (i === this.focus) li.className = 'focus';
+      li.className = m.k + (i === this.focus ? ' focus' : '');
+      li.tabIndex = 0;
+      li.setAttribute('role', 'button');
       const dist = m.k === 'sun' ? '' : formatDistance(Math.hypot(...m.p));
-      const kind = m.k !== 'star' && m.k !== 'sun' ? ` <span class="kind">${escapeHtml(KIND_LABEL[m.k] || m.k)}</span>` : '';
-      li.innerHTML = `<div><b>${escapeHtml(m.n)}</b>${kind}<em>${dist}</em></div>` + (m.note ? `<div class="note">${escapeHtml(m.note)}</div>` : '');
-      li.title = m.ref ? 'Select and fly there' : 'Fly there';
+      li.setAttribute('aria-label', `${m.n}, ${KIND_LABEL[m.k] || m.k}${dist ? `, ${dist}` : ''}. Fly there`);
+      li.innerHTML = `${icon(KIND_ICON[m.k] || 'star')}<b>${escapeHtml(m.n)}</b><em>${dist}</em>` + (m.note ? `<div class="note">${escapeHtml(m.note)}</div>` : '');
       li.addEventListener('click', () => this.pickMember(i, true));
+      li.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          this.pickMember(i, true);
+        }
+      });
       list.appendChild(li);
     });
   }
@@ -297,20 +425,27 @@ export class StarGroups {
     return pts.filter((p) => p.length() <= med * 12);
   }
 
-  // The part of the screen the open panel leaves free: its width as a fraction of
-  // the screen, and where its middle sits in normalised device coordinates.
+  // The part of the screen the panels leave free: its size as a fraction of the
+  // screen, and where its middle sits in normalised device coordinates.
   _freeArea() {
-    const panel = $('groups');
-    const w = panel.classList.contains('open') ? panel.getBoundingClientRect().right : 0;
-    if (w <= 0 || w > innerWidth * 0.5) return { frac: 1, ndcX: 0 };
-    return { frac: (innerWidth - w) / innerWidth, ndcX: w / innerWidth };
+    const r = panels.freeRect();
+    return {
+      fracX: (r.x1 - r.x0) / innerWidth,
+      fracY: (r.y1 - r.y0) / innerHeight,
+      ndcX: (r.x0 + r.x1) / innerWidth - 1,
+      ndcY: 1 - (r.y0 + r.y1) / innerHeight,
+    };
   }
 
   // Look out from the centre of the Earth, celestial north up, framing the whole group.
   async viewFromEarth() {
     const g = this.active;
     if (!g) return;
+    this._setViewMode('earth');
+    // On a phone the sheet drops to its peek so the sky shows.
+    panels.peek('groups');
     const earth = await this.hooks.earthPosition();
+    if (this.active !== g) return;
     const dirs = [];
     for (const p of this._framePoints(g)) {
       const v = new THREE.Vector3(p.x - earth[0], p.y - earth[1], p.z - earth[2]);
@@ -349,13 +484,15 @@ export class StarGroups {
     }
     const aspect = this.hooks.camera.aspect;
     const free = this._freeArea();
-    const half = Math.atan(Math.max(ty, tx / (aspect * free.frac)) * 1.2);
+    const half = Math.atan(Math.max(ty / free.fracY, tx / (aspect * free.fracX)) * 1.2);
     const fov = Math.min(Math.max((2 * half) / DEG, 3), 100);
-    // Turn left a little so the group sits in the middle of the space beside the panel.
+    // Turn away a little so the group sits in the middle of the space the panels leave.
     const yaw = Math.atan(free.ndcX * Math.tan((fov * DEG) / 2) * aspect);
+    const pitch = -Math.atan(free.ndcY * Math.tan((fov * DEG) / 2));
     const quat = new THREE.Quaternion()
       .setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, centre.clone().negate()))
-      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw));
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch));
     this.hooks.flyToView({ pos: earth, quat, fov, target: null, earthView: true });
   }
 
@@ -364,7 +501,9 @@ export class StarGroups {
   view3D() {
     const g = this.active;
     if (!g) return;
-    $('group-hint').textContent = 'Right drag to orbit the group, scroll to zoom.';
+    this._setViewMode('3d');
+    panels.peek('groups');
+    $('group-hint').textContent = isSheetMode() ? '' : 'Right drag to orbit the group, scroll to zoom.';
     const pts = this._framePoints(g);
     const sun = new THREE.Vector3(0, 0, 0);
     const near = pts.some((p) => p.length() < 1e-3);
@@ -378,7 +517,7 @@ export class StarGroups {
     const [e0, , e2] = eigen3(cov);
     const right = e0.vec.clone(), fwd = e2.vec.clone();
     const upOf = () => new THREE.Vector3().crossVectors(fwd.clone().negate(), right).normalize();
-    // Keep galactic north roughly up, and the Sun on the right (the panel covers the left).
+    // Keep galactic north roughly up, and the Sun on the right.
     if (upOf().z < 0) fwd.negate();
     if (sun.clone().sub(c).dot(right) < 0) {
       right.negate();
@@ -387,7 +526,7 @@ export class StarGroups {
     const up = upOf();
     const cam = this.hooks.camera;
     const free = this._freeArea();
-    const tanV = Math.tan((60 * DEG) / 2), tanH = tanV * cam.aspect * free.frac;
+    const tanV0 = Math.tan((60 * DEG) / 2), tanV = tanV0 * free.fracY, tanH = tanV0 * cam.aspect * free.fracX;
     let dist = 0;
     for (const p of all) {
       const d = p.clone().sub(c);
@@ -396,8 +535,12 @@ export class StarGroups {
       dist = Math.max(dist, need);
     }
     dist = Math.max(dist, 1e-3);
-    // Shift sideways so the group sits in the middle of the space beside the panel.
-    const pos = c.clone().addScaledVector(fwd, -dist).addScaledVector(right, -free.ndcX * Math.tan((60 * DEG) / 2) * cam.aspect * dist);
+    // Shift so the group sits in the middle of the space the panels leave.
+    const pos = c
+      .clone()
+      .addScaledVector(fwd, -dist)
+      .addScaledVector(right, -free.ndcX * tanV0 * cam.aspect * dist)
+      .addScaledVector(up, -free.ndcY * tanV0 * dist);
     const quat = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, fwd.clone().negate()));
     this.hooks.flyToView({ pos: pos.toArray(), quat, fov: 60, target: { pos: c.toArray(), radius: 0 }, earthView: false });
   }

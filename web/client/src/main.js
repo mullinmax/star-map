@@ -14,6 +14,8 @@ import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, observerFrame } from './sky.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
+import { setupNav } from './nav.js';
+import { createPost } from './post.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
@@ -52,6 +54,8 @@ async function main() {
   renderer.setSize(innerWidth, innerHeight);
   renderer.setClearColor(0x000000);
   document.getElementById('app').appendChild(renderer.domElement);
+  // Everything is drawn in scene linear HDR and developed by the post chain.
+  const post = createPost(renderer);
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 1e-14, 1e12);
@@ -68,6 +72,9 @@ async function main() {
     uZoomBoost: { value: 0 },
     uFloor: { value: 0.3 },
     uPixelScale: { value: 1 },
+    // Star images are sized in CSS pixels; the largest sprite the GPU allows caps the glare.
+    uDpr: { value: 1 },
+    uMaxPoint: { value: renderer.getContext().getParameter(renderer.getContext().ALIASED_POINT_SIZE_RANGE)[1] },
     uNearFade: { value: 2e-7 },
     uHide: { value: new THREE.Vector4(0, 0, 0, 999) },
     // Camera position split into float32 high + low parts (see tiles.splitHiLo).
@@ -76,6 +83,8 @@ async function main() {
   };
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight);
+    post.setSize();
+    shared.uDpr.value = renderer.getPixelRatio();
     camera.aspect = innerWidth / innerHeight;
     camera.updateProjectionMatrix();
     shared.uPixelScale.value = (innerHeight * renderer.getPixelRatio()) / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
@@ -110,7 +119,7 @@ async function main() {
   // Fill the browser cache around home in the background whenever the viewer is idle.
   const prefetcher = new Prefetcher({ fetcher, cache, meta });
 
-  const milkyWay = createMilkyWay(shared);
+  const milkyWay = createMilkyWay(shared, post.tier);
   scene.add(milkyWay);
   const system = new SystemView(scene, shared);
   const controls = new FlightControls(camera, renderer.domElement);
@@ -197,6 +206,7 @@ async function main() {
     controls.quat.setFromRotationMatrix(m);
     controls.zoomDist = 2e-8;
     controls.fovZoom = true;
+    controls.upAxis = zenith.clone();
     ground.material.uniforms.uZenith.value.copy(zenith);
     ground.visible = true;
     skyBtn.classList.add('active');
@@ -204,6 +214,7 @@ async function main() {
   function leaveObserver() {
     observer = null;
     controls.fovZoom = false;
+    controls.upAxis = null;
     if (camera.fov !== 60) {
       camera.fov = 60;
       resize();
@@ -285,6 +296,15 @@ async function main() {
     const d = Math.hypot(p[0] - controls.position[0], p[1] - controls.position[1], p[2] - controls.position[2]);
     controls.flyTo([...p], Math.max(Math.hypot(...p) * 0.02, Math.min(d * 0.1, 1)), 0);
   }
+
+  // The object card was closed by hand: drop the selection with it.
+  ui.onInfoClose = () => {
+    selected = null;
+    controls.target = null;
+  };
+
+  // Thumbstick, sky compass, gyro mode and the gesture coach.
+  setupNav({ controls, camera, ui, getFrame: () => (observer ? observerFrame(observer.lat, observer.lon, simTime) : null) });
 
   ui.onDateChange = () => {
     simTime = ui.simTime();
@@ -385,10 +405,13 @@ async function main() {
         hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))] += w;
       }
     }
+    // Stars are drawn in CSS pixels, so a phone screen holds far fewer of them than a
+    // monitor before the field turns to porridge: scale the target with the screen area.
+    const brightTarget = SKY_BRIGHT_TARGET * Math.min(1.5, Math.max(0.3, (innerWidth * innerHeight) / 1_300_000));
     let acc = 0, goal = deepestLoaded;
     for (let i = 0; i < HIST_N; i++) {
       acc += hist[i];
-      if (acc >= SKY_BRIGHT_TARGET) {
+      if (acc >= brightTarget) {
         goal = HIST_MIN + (i + 1) * HIST_STEP;
         break;
       }
@@ -404,7 +427,7 @@ async function main() {
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
     const screenSr = 4 * Math.asin(Math.sin(hfov / 2) * Math.sin(vfov / 2));
-    const pixels = innerWidth * innerHeight * renderer.getPixelRatio() ** 2;
+    const pixels = innerWidth * innerHeight; // star sizes are in CSS pixels
     const coverage = (faint * (screenSr / (4 * Math.PI)) * 6) / pixels;
     floorGoal = Math.min(0.3, 0.12 / Math.max(coverage, 1e-6));
   }
@@ -457,9 +480,11 @@ async function main() {
 
   // Click picking: brightest visible object near the cursor.
   renderer.domElement.addEventListener('pointerup', async (e) => {
-    if (controls.moved > 5) return;
+    // Pointer events have no click count, so the controls count taps (mouse and touch).
+    if (!controls.tap) return;
+    const twice = controls.tap.count >= 2;
     const gi = groups.pick(e.clientX, e.clientY, camera, controls.position);
-    if (gi >= 0) return groups.pickMember(gi, e.detail >= 2);
+    if (gi >= 0) return groups.pickMember(gi, twice);
     const hit = pick(e.clientX, e.clientY);
     if (!hit) {
       selected = null;
@@ -468,7 +493,7 @@ async function main() {
       return;
     }
     const obj = await getObject(hit.layer, hit.node.key, hit.i);
-    if (obj) select(obj, e.detail >= 2);
+    if (obj) select(obj, twice);
   });
 
   function pick(px, py) {
@@ -511,7 +536,25 @@ async function main() {
   let systemCheck = 0;
   const v = new THREE.Vector3();
 
+  // Resolution governor: the photographic pipeline is fragment heavy, so when a device
+  // cannot hold about 30 fps the drawing buffer shrinks a step (never below 1x on desktop,
+  // 0.75x on phones) instead of the whole view stuttering.  It only ever steps down.
+  let slowMs = 0, frameMs = 16;
+  const minRatio = Math.min(matchMedia('(pointer: coarse)').matches ? 0.75 : 1, renderer.getPixelRatio());
+  function govern(rawDt) {
+    if (rawDt > 1 || document.hidden) return; // tab was in the background
+    frameMs += (rawDt * 1000 - frameMs) * 0.1;
+    slowMs = frameMs > 36 ? slowMs + rawDt * 1000 : 0;
+    const r = renderer.getPixelRatio();
+    if (slowMs > 2500 && r > minRatio) {
+      renderer.setPixelRatio(Math.max(minRatio, r * 0.8));
+      resize();
+      slowMs = 0;
+      frameMs = 16;
+    }
+  }
   function frame(now) {
+    govern((now - last) / 1000);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
 
@@ -573,7 +616,7 @@ async function main() {
       if (starsMeta) p2p.setCell(keyForPoint(cam, starsMeta.root_half, 10));
     }
 
-    renderer.render(scene, camera);
+    post.render(scene, camera);
 
     const labels = groups.labels(cam);
     if (selected) labels.push({ name: selected.name, pos: [selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]], cls: 'sel' });

@@ -2,66 +2,131 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
     <title>Star Map</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23070a12'/%3E%3Cpath d='M12 3.5c1 5 3.5 7.500 8.500 8.500-5 1-7.500 3.500-8.500 8.500-1-5-3.500-7.500-8.500-8.500 5-1 7.500-3.500 8.500-8.500z' fill='%23ffd08a'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app"></div>
     <div id="labels"></div>
-    <div id="hud"></div>
-    <div id="scale" title="Length of the bar at the distance of the selected object, or the nearest object if nothing is selected">
-      <div id="scale-label"></div>
-      <div id="scale-bar"></div>
-      <div id="scale-ref"></div>
-    </div>
-    <div id="status">Loading...</div>
+    <!-- On-canvas navigation widgets (thumbstick, compass, zoom, coach) mount here and keep inside the --inset-* variables. -->
+    <div id="nav-layer"></div>
 
-    <div id="top">
-      <input id="search" type="search" placeholder="Search stars, galaxies, nebulae..." autocomplete="off" spellcheck="false" />
-      <ul id="results"></ul>
-    </div>
-
-    <div id="buttons">
-      <button id="home-btn" title="Back to the Sun (H)">Home</button>
-      <button id="groups-toggle" title="Constellations, space probe maps and the real stars of famous stories">Star groups</button>
-      <button id="sky-btn" title="The night sky from your location">Sky from here</button>
-      <button id="settings-toggle" title="Date for planet positions and the sky">Date</button>
-      <button id="help-toggle" title="Controls">Controls</button>
-    </div>
-
-    <div id="settings" class="panel">
-      <label>Date (planet positions and sky) <span id="date-v"></span>
-        <input id="date" type="datetime-local" /></label>
-      <button id="date-now" class="small">Use current time</button>
-    </div>
-
-    <div id="help" class="panel">
-      <p><b>Look</b> drag &middot; <b>Move</b> W A S D &middot; <b>Up/down</b> R F &middot; <b>Roll</b> Q E &middot; <b>Boost</b> Shift</p>
-      <p><b>Zoom</b> scroll moves you toward or away from what you are looking at (or the selection). Movement speed follows the zoom level &middot; <b>Orbit</b> right drag around the selection</p>
-      <p><b>Select</b> click &middot; <b>Fly to</b> double click or search &middot; <b>Home</b> H</p>
-      <p>Speed adapts to the nearest object, so the same keys work from planets to superclusters.</p>
-      <p><b>Star groups</b>: pick a constellation or story, then flip between From Earth and In 3D. Right drag orbits the group in 3D.</p>
-      <p><b>Sky from here</b>: scroll zooms like a telescope, loading fainter stars in the patch you are looking at.</p>
-    </div>
-
-    <div id="groups" class="panel">
-      <select id="group-select" aria-label="Star group"></select>
-      <div id="group-body">
-        <h2 id="group-title"></h2>
-        <p id="group-desc"></p>
-        <div id="group-stats"></div>
-        <div class="group-views">
-          <button id="group-earth" title="Look out from the centre of the Earth: how the group looks in our sky">From Earth</button>
-          <button id="group-3d" title="See the group from the side, to show how far apart its members really are. Right drag to orbit">In 3D</button>
-        </div>
-        <div id="group-hint"></div>
-        <ul id="group-members"></ul>
-        <button id="group-clear" class="small">Hide group</button>
+    <div id="readout">
+      <div id="chips">
+        <button id="hud" class="chip" type="button" aria-expanded="false" aria-controls="hud-pop" aria-label="Where you are. Open details" data-tip="Details">
+          <span class="stat" data-icon="sun"><b id="hud-pos">0 AU</b></span>
+          <span class="stat" data-icon="speed"><b id="hud-speed">0 AU/s</b></span>
+          <span class="stat near" id="hud-near" data-icon="locate" hidden><b></b></span>
+          <span id="hud-busy" class="spin" role="img" aria-label="Loading stars" hidden></span>
+        </button>
+        <span id="date-chip" class="chip warm" hidden>
+          <button id="date-chip-open" type="button" data-icon="time" aria-label="Change the date" data-tip="Date in use"><b></b></button>
+          <button id="date-chip-clear" type="button" data-icon="close" aria-label="Back to now" data-tip="Back to now"></button>
+        </span>
+      </div>
+      <div id="scale" data-tip="Length of the bar at the selected object, or at the nearest one">
+        <div id="scale-label"></div>
+        <div id="scale-bar"></div>
+        <div id="scale-ref"></div>
       </div>
     </div>
 
-    <div id="info" class="panel"></div>
+    <div id="hud-pop" class="pop" role="group" aria-label="Details" hidden>
+      <div class="pop-row" data-icon="star"><b id="pop-stars">0</b><small>stars on screen</small></div>
+      <div class="pop-row" data-icon="deepsky"><b id="pop-ext">0</b><small>deep sky objects on screen</small></div>
+      <div class="pop-row" data-icon="magnitude"><b id="pop-depth">0</b><small>faintest magnitude loaded</small></div>
+      <div class="pop-row" data-icon="download"><b id="pop-loaded">0</b><small id="pop-loaded-c">stars loaded</small></div>
+      <div class="pop-row" data-icon="database"><b id="pop-cache">0</b><small>saved in this browser</small></div>
+    </div>
+
+    <div id="status" role="status" aria-live="polite"><span class="spin"></span><span id="status-text">Loading...</span></div>
+
+    <div id="top" role="search">
+      <div class="search-pill" data-icon="search">
+        <input id="search" type="search" placeholder="Search the sky" aria-label="Search stars, galaxies and nebulae" autocomplete="off" autocapitalize="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="results" aria-autocomplete="list" enterkeyhint="search" />
+        <span id="search-busy" class="spin" hidden></span>
+        <kbd id="search-key" aria-hidden="true">/</kbd>
+        <button id="search-clear" class="icon-btn sm" type="button" data-icon="close" aria-label="Clear search" hidden></button>
+      </div>
+      <ul id="results" role="listbox" aria-label="Search results"></ul>
+    </div>
+
+    <nav id="dock" aria-label="Main">
+      <button id="home-btn" type="button" data-icon="home" aria-label="Home: back to the Sun" data-tip="Home" data-key="H"></button>
+      <button id="sky-btn" type="button" data-icon="sky" aria-label="Sky from here: the night sky at your location" data-tip="Sky from here"></button>
+      <button id="groups-toggle" type="button" data-icon="groups" aria-label="Star groups: constellations, probes and stories" aria-controls="groups" aria-expanded="false" data-tip="Star groups" data-key="G"></button>
+      <button id="time-toggle" type="button" data-icon="time" aria-label="Date and time" aria-controls="time" aria-expanded="false" data-tip="Date and time" data-key="T"></button>
+      <button id="help-toggle" type="button" data-icon="help" aria-label="Controls" aria-expanded="false" data-tip="Controls" data-key="?"></button>
+    </nav>
+
+    <!-- Desktop: a column of cards beside the dock.  Phone: each one is a bottom sheet. -->
+    <div id="side">
+      <section id="groups" class="sheet" aria-label="Star groups" data-tall>
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <header class="sheet-head picker-only">
+          <span class="badge" data-icon="groups"></span>
+          <div class="head-t"><h2>Star groups</h2></div>
+          <button class="icon-btn" type="button" data-close data-icon="close" aria-label="Close"></button>
+        </header>
+        <header class="sheet-head detail-only">
+          <button id="group-back" class="icon-btn" type="button" data-icon="chevron-left" aria-label="All groups" data-tip="All groups"></button>
+          <div class="head-t"><h2 id="group-title"></h2><small id="group-stats"></small></div>
+          <button id="group-clear" class="icon-btn" type="button" data-icon="eye-off" aria-label="Hide this group" data-tip="Hide group"></button>
+          <button class="icon-btn" type="button" data-close data-icon="close" aria-label="Close"></button>
+        </header>
+        <div class="sheet-body">
+          <div id="group-picker" class="picker-only">
+            <label class="field" data-icon="search">
+              <input id="group-filter" type="search" placeholder="Find a group" aria-label="Find a star group" autocomplete="off" spellcheck="false" />
+            </label>
+            <div id="group-cats" class="cats" role="tablist" aria-label="Kinds of group" data-peek></div>
+            <div id="group-grid" class="tiles"></div>
+          </div>
+          <div id="group-body" class="detail-only">
+            <div class="seg" role="group" aria-label="View" data-peek>
+              <button id="group-earth" type="button" data-icon="earth" aria-pressed="false" data-tip="How it looks in our sky"><span>From Earth</span></button>
+              <button id="group-3d" type="button" data-icon="cube" aria-pressed="false" data-tip="From the side: how far apart they really are"><span>In 3D</span></button>
+            </div>
+            <div id="group-hint" role="status"></div>
+            <p id="group-desc"></p>
+            <ul id="group-members"></ul>
+          </div>
+        </div>
+      </section>
+
+      <section id="time" class="sheet" aria-label="Date and time">
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <span class="badge" data-icon="time"></span>
+          <div class="head-t"><h2 id="date-show"></h2><small id="date-v"></small></div>
+          <button id="date-now" class="icon-btn" type="button" data-icon="now" aria-label="Back to now" data-tip="Back to now"></button>
+          <button class="icon-btn" type="button" data-close data-icon="close" aria-label="Close"></button>
+        </header>
+        <div class="sheet-body">
+          <div id="date-steps" class="steps" role="group" aria-label="Step the date"></div>
+          <label class="field" data-icon="calendar">
+            <input id="date" type="datetime-local" aria-label="Date and time for planet positions and the sky" />
+          </label>
+        </div>
+      </section>
+
+      <section id="help" class="sheet" aria-label="Controls">
+        <div class="sheet-grab" aria-hidden="true"></div>
+        <header class="sheet-head">
+          <span class="badge" data-icon="help"></span>
+          <div class="head-t"><h2>Controls</h2></div>
+          <button class="icon-btn" type="button" data-close data-icon="close" aria-label="Close"></button>
+        </header>
+        <div class="sheet-body" id="help-body"></div>
+      </section>
+
+      <section id="info" class="sheet" aria-label="Selected object" aria-live="polite"></section>
+    </div>
+
+    <div id="tip" role="tooltip" hidden></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

@@ -1,10 +1,13 @@
 // Free flight camera with a double precision position.
 //
-// Scroll zooms; the zoom level (a distance in parsecs) also sets the W A S D
+// Scroll or pinch zooms; the zoom level (a distance in parsecs) also sets the W A S D
 // speed, so the same keys cross a planetary system or a galaxy cluster in
 // a few seconds.
 
 import * as THREE from 'three';
+
+const TOUCH_SLOP = 8; // px a finger may wander and still count as a tap
+const SPIN_TAU = 0.22; // s, how quickly a flick dies away (it coasts speed * tau in total)
 
 export class FlightControls {
   constructor(camera, dom) {
@@ -29,6 +32,17 @@ export class FlightControls {
     this.zoomPending = 0; // scroll steps not yet applied (eased in by update)
     this.onFovChange = null;
     this.lastZoom = 0;
+    this.upAxis = null; // world up when standing on a planet (keeps the horizon level)
+    // Analog move input from the on screen thumbstick: x strafes, y flies forward,
+    // boost multiplies the speed like Shift does.
+    this.stick = { x: 0, y: 0, boost: 1 };
+    this.spin = null; // {yaw, pitch, orbit} rad/s left over from a flick, decays in update
+    this.tap = null; // {x, y, count, touch} when the last pointerup ended a tap, else null
+    this.gyro = false; // orientation is driven from outside (device sensors)
+    this.onFrame = null; // (dt) => called in update before the camera is written
+    this._now = () => performance.now();
+    this._vel = { yaw: 0, pitch: 0, t: 0, orbit: false };
+    this._lastTap = null;
     this._bind();
   }
 
@@ -37,57 +51,276 @@ export class FlightControls {
     addEventListener('keydown', (e) => {
       if (e.target.tagName === 'INPUT') return;
       this.keys.add(e.code);
-      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyQ', 'KeyE'].includes(e.code)) this.flight = null;
+      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR', 'KeyF', 'KeyQ', 'KeyE'].includes(e.code)) {
+        this.flight = null;
+        this.spin = null;
+      }
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
     addEventListener('blur', () => this.keys.clear());
+    // Pointers currently down, by id: {x, y, touch}.  Mouse and a single finger drag
+    // to look (right mouse button orbits a target).  Two fingers are one gesture that
+    // locks to either pinch zoom or two finger pan once it is clear which one the
+    // user means, so a pinch no longer drifts into turning the view.
+    this.pointers = new Map();
+    this.gesture = null; // two finger state
     d.addEventListener('pointerdown', (e) => {
-      this.dragging = true;
-      this.moved = 0;
-      this.lastPointer = [e.clientX, e.clientY];
+      const touch = e.pointerType === 'touch';
+      // A finger has to travel a little before it turns the view, so a tap never nudges it.
+      this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, touch, live: !touch });
       d.setPointerCapture(e.pointerId);
+      this.spin = null; // any new touch stops a flick
+      this.tap = null;
+      if (this.pointers.size === 1) {
+        this.dragging = true;
+        this.moved = 0;
+        this.gesture = null;
+        this._press = { t: this._time(e), far: 0, multi: false, button: e.button ?? 0 };
+        this._vel = { yaw: 0, pitch: 0, t: 0, orbit: false };
+      } else if (this.pointers.size === 2) {
+        if (this._press) this._press.multi = true;
+        this.moved = Infinity; // never treat the end of a pinch as a tap
+        this._startGesture();
+      }
     });
     d.addEventListener('pointermove', (e) => {
-      if (!this.dragging) return;
-      const dx = e.clientX - this.lastPointer[0];
-      const dy = e.clientY - this.lastPointer[1];
+      const p = this.pointers.get(e.pointerId);
+      if (!p) return;
+      const dx = e.clientX - p.x;
+      const dy = e.clientY - p.y;
+      p.x = e.clientX;
+      p.y = e.clientY;
+      if (this.pointers.size === 2 && this.gesture) return this._moveGesture();
+      // After a two finger gesture, ignore the finger left behind until all lift,
+      // otherwise lifting one finger of a pinch spins the view.
+      if (this.pointers.size !== 1 || !this.dragging) return;
       this.moved += Math.abs(dx) + Math.abs(dy);
-      this.lastPointer = [e.clientX, e.clientY];
-      const k = 0.0035 * (this.camera.fov / 60);
-      if (this.target && e.buttons & 2) this.orbit(-dx * k, -dy * k);
-      else this.look(-dx * k, -dy * k);
+      const far = Math.hypot(p.x - p.x0, p.y - p.y0);
+      if (this._press) this._press.far = Math.max(this._press.far, far);
+      if (!dx && !dy) return;
+      if (!p.live) {
+        if (far < TOUCH_SLOP) return;
+        p.live = true;
+      }
+      let yaw, pitch;
+      const orbit = !p.touch && !!this.target && !!(e.buttons & 2);
+      // Touch drags move the sky with the finger; the mouse keeps its old speed.
+      if (p.touch) {
+        // A finger grabs the sky: what is under it stays under it.
+        const k = this._radPerPixel();
+        yaw = dx * k;
+        pitch = dy * k;
+      } else {
+        const k = 0.0035 * (this.camera.fov / 60);
+        yaw = -dx * k;
+        pitch = -dy * k;
+      }
+      if (orbit) this.orbit(yaw, pitch);
+      else this.look(yaw, pitch);
+      this._track(yaw, pitch, orbit, this._time(e));
+      this._vel.touch = p.touch;
       this.flight = null;
     });
-    d.addEventListener('pointerup', (e) => {
-      this.dragging = false;
-      d.releasePointerCapture(e.pointerId);
-    });
+    const up = (e) => {
+      const p = this.pointers.get(e.pointerId);
+      if (!p) return;
+      this.pointers.delete(e.pointerId);
+      if (d.hasPointerCapture?.(e.pointerId)) d.releasePointerCapture(e.pointerId);
+      if (this.pointers.size < 2) this.gesture = null;
+      const wasDrag = this.dragging && this.pointers.size === 0;
+      if (this.pointers.size === 1) this.dragging = false; // wait for the last finger
+      if (this.pointers.size === 0) this.dragging = false;
+      this.tap = null;
+      if (!wasDrag || !this._press || e.type === 'pointercancel') return;
+      const press = this._press;
+      this._press = null;
+      if (press.multi) return;
+      const now = this._time(e);
+      if (press.far <= (p.touch ? TOUCH_SLOP : 4)) {
+        // A tap.  Pointer events carry no click count, so count double taps here.
+        // Holding a finger still for a while is not a tap (long press does nothing).
+        if (press.button !== 0 || (p.touch && now - press.t > 600)) return;
+        const l = this._lastTap;
+        const x = e.clientX ?? p.x, y = e.clientY ?? p.y;
+        const near = l && now - l.t < 400 && Math.hypot(l.x - x, l.y - y) < (p.touch ? 36 : 8);
+        this.tap = { x, y, count: near ? l.count + 1 : 1, touch: p.touch };
+        this._lastTap = { ...this.tap, t: now };
+      } else {
+        this._flick(now);
+      }
+    };
+    d.addEventListener('pointerup', up);
+    d.addEventListener('pointercancel', up);
     d.addEventListener('contextmenu', (e) => e.preventDefault());
     d.addEventListener(
       'wheel',
       (e) => {
         e.preventDefault();
-        this.zoom(Math.sign(e.deltaY));
+        // One wheel notch is one step.  Trackpads and smooth wheels send many small
+        // deltas (and pinch arrives as ctrl + wheel), so those scale with the delta.
+        if (!e.deltaY) return;
+        const unit = e.deltaMode ? 1 : e.ctrlKey ? 1 / 12 : 1 / 100;
+        this.zoom(Math.max(-1, Math.min(1, (e.deltaY || 0) * unit)));
       },
       { passive: false },
     );
-    // Two finger pinch = zoom.
-    let pinch = null;
-    d.addEventListener('touchmove', (e) => {
-      if (e.touches.length !== 2) return (pinch = null);
-      const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-      if (pinch) this.zoom((pinch - dist) / 40);
-      pinch = dist;
-    });
   }
 
+  // When an input event happened.  The event's own time stamp is used when there is
+  // one, so a busy frame that delivers events late does not distort flicks and taps.
+  _time(e) {
+    return e.timeStamp > 0 ? e.timeStamp : this._now();
+  }
+
+  // Running estimate of how fast a drag turns the view, for the flick on release.
+  _track(yaw, pitch, orbit, now) {
+    const v = this._vel;
+    const dt = Math.max((now - v.t) / 1000, 0.004);
+    const a = v.t ? 1 - Math.exp(-dt / 0.04) : 1;
+    if (v.t) {
+      v.yaw += (yaw / dt - v.yaw) * a;
+      v.pitch += (pitch / dt - v.pitch) * a;
+    }
+    v.t = now;
+    v.orbit = orbit;
+  }
+
+  // Let go while still moving: keep turning for a moment.  Speeds are measured in
+  // fields of view, so the flick feels the same at any zoom.
+  _flick(now) {
+    const v = this._vel;
+    if (!v.t || now - v.t > 60) return;
+    const f = (this.camera.fov * Math.PI) / 180;
+    const s = Math.hypot(v.yaw, v.pitch);
+    if (s < f * (v.touch ? 0.35 : 0.6)) return;
+    // Capped, and gentler for the mouse, where letting go mid move is often not meant.
+    const k = Math.min(1, (f * 1.6) / s) * (v.touch ? 1 : 0.6);
+    this.spin = { yaw: v.yaw * k, pitch: v.pitch * k, orbit: v.orbit };
+  }
+
+  _radPerPixel() {
+    return (this.camera.fov * Math.PI) / 180 / Math.max(this.dom.clientHeight, 1);
+  }
+
+  _twoPoints() {
+    const [a, b] = [...this.pointers.values()];
+    return { cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, dist: Math.max(Math.hypot(a.x - b.x, a.y - b.y), 1) };
+  }
+
+  _startGesture() {
+    const t = this._twoPoints();
+    this.zoomPending = 0;
+    this.flight = null;
+    this.spin = null;
+    if (!this.fovZoom && !this.target && this.focus) {
+      const f = this.focus();
+      if (f) this.zoomDist = f;
+    }
+    this.gesture = { start: t, last: t, mode: null };
+  }
+
+  _moveGesture() {
+    const g = this.gesture;
+    const t = this._twoPoints();
+    if (!g.mode) {
+      // Decide what the user is doing: pinch if the finger spacing changed by more
+      // than the centre moved (with some slack), pan otherwise.
+      const spread = Math.abs(t.dist - g.start.dist);
+      const travel = Math.hypot(t.cx - g.start.cx, t.cy - g.start.cy);
+      if (Math.max(spread, travel) < 12) return;
+      g.mode = spread >= travel * 0.6 ? 'pinch' : 'pan';
+      g.last = t;
+      return;
+    }
+    if (g.mode === 'pinch') {
+      const ratio = g.last.dist / t.dist; // > 1 when fingers close = zoom out
+      if (this.fovZoom) this._pinchFov(ratio, t.cx, t.cy);
+      else this._applyZoom(Math.log(ratio) / Math.log(1.2));
+      this.lastZoom = performance.now();
+    } else {
+      const k = this._radPerPixel();
+      const dx = t.cx - g.last.cx;
+      const dy = t.cy - g.last.cy;
+      // Two finger pan orbits a selected object, otherwise it turns the view.
+      if (this.target && !this.fovZoom) this.orbit(-dx * k, -dy * k);
+      else this.look(dx * k, dy * k);
+    }
+    g.last = t;
+  }
+
+  // Camera space direction through a screen point for a given vertical fov.
+  _ray(x, y, fov) {
+    const r = this.dom.getBoundingClientRect();
+    const th = Math.tan((fov * Math.PI) / 360);
+    const nx = ((x - r.left) / r.width) * 2 - 1;
+    const ny = 1 - ((y - r.top) / r.height) * 2;
+    return new THREE.Vector3(nx * th * (r.width / r.height), ny * th, -1).normalize();
+  }
+
+  // Telescope zoom that keeps the sky under the fingers in place.
+  _pinchFov(ratio, cx, cy) {
+    const old = this.camera.fov;
+    const fov = Math.min(Math.max(old * ratio, 0.02), Math.max(this.maxFov, 60));
+    if (fov === old) return;
+    const before = this._ray(cx, cy, old);
+    this.camera.fov = fov;
+    this.onFovChange?.();
+    if (this.gyro) return; // the phone aims the view, so zoom about the centre
+    const world = before.applyQuaternion(this.quat);
+    // Turn so the direction that was under the fingers is under them again, keeping
+    // the horizon level when standing on a planet (a few passes, as that is not exact).
+    for (let i = 0; i < 3; i++) this._turnTowards(this._ray(cx, cy, fov).applyQuaternion(this.quat), world);
+  }
+
+  _turnTowards(from, to) {
+    if (this.upAxis) {
+      const u = this.upAxis;
+      const az = (v) => {
+        const h = v.clone().addScaledVector(u, -v.dot(u));
+        return h;
+      };
+      const hf = az(from), ht = az(to);
+      if (hf.lengthSq() > 1e-12 && ht.lengthSq() > 1e-12) {
+        const yaw = Math.atan2(hf.clone().cross(ht).dot(u), hf.dot(ht));
+        this.quat.premultiply(new THREE.Quaternion().setFromAxisAngle(u, yaw));
+      }
+      const el = (v) => Math.asin(Math.max(-1, Math.min(1, v.dot(u))));
+      this.look(0, el(to) - el(from));
+    } else {
+      this.quat.premultiply(new THREE.Quaternion().setFromUnitVectors(from, to));
+    }
+  }
+
+  // Yaw and pitch.  When standing on a planet (upAxis set) yaw turns around the
+  // local zenith and pitch stops short of straight up or down, so the horizon stays
+  // level however the user drags.
   look(yaw, pitch) {
     const q = new THREE.Quaternion();
+    if (this.upAxis) {
+      const u = this.upAxis;
+      const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+      const el = Math.asin(Math.max(-1, Math.min(1, fwd.dot(u))));
+      const lim = (89 * Math.PI) / 180;
+      const p = Math.max(-lim - el, Math.min(lim - el, pitch));
+      this.quat.premultiply(q.setFromAxisAngle(u, yaw));
+      this.quat.multiply(q.setFromAxisAngle(new THREE.Vector3(1, 0, 0), p));
+      this._levelHorizon();
+      this.quat.normalize();
+      return;
+    }
     q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
     this.quat.multiply(q);
     q.setFromAxisAngle(new THREE.Vector3(1, 0, 0), pitch);
     this.quat.multiply(q);
     this.quat.normalize();
+  }
+
+  // Remove roll relative to upAxis.
+  _levelHorizon() {
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+    if (Math.abs(fwd.dot(this.upAxis)) > 0.9999) return;
+    const m = new THREE.Matrix4().lookAt(new THREE.Vector3(), fwd, this.upAxis);
+    this.quat.setFromRotationMatrix(m);
   }
 
   orbit(yaw, pitch) {
@@ -106,6 +339,7 @@ export class FlightControls {
   // Scroll input: queue the zoom and let update() ease into it over a few frames.
   zoom(steps) {
     this.flight = null;
+    this.spin = null;
     const now = performance.now();
     if (!this.fovZoom && !this.target && this.focus && (now - this.lastZoom > 600 || this.zoomDist == null)) {
       const f = this.focus();
@@ -156,6 +390,7 @@ export class FlightControls {
   // Animated flight to stop at `stopDist` from p.
   flyTo(p, stopDist, radius = 0) {
     this.zoomPending = 0;
+    this.spin = null;
     this.target = { pos: p, radius };
     const start = [...this.position];
     const dir = [p[0] - start[0], p[1] - start[1], p[2] - start[2]];
@@ -171,6 +406,7 @@ export class FlightControls {
   flyToView({ pos, quat, fov = null, target = null, onDone = null }) {
     const start = [...this.position];
     this.zoomPending = 0;
+    this.spin = null;
     const d0 = Math.hypot(pos[0] - start[0], pos[1] - start[1], pos[2] - start[2]);
     const dur = 1.5 + Math.min(2.5, Math.abs(Math.log10(Math.max(d0, 1e-12) / 1e-6)) * 0.12);
     this.target = target;
@@ -200,6 +436,24 @@ export class FlightControls {
       if (this.target) this.zoomDist = Math.hypot(...this.target.pos.map((t, i) => t - this.position[i]));
       f.onDone?.();
     }
+  }
+
+  // Flick inertia.  The speed decays exponentially and the turn is the exact integral
+  // over dt, so it travels the same total angle at any frame rate.
+  _coast(dt) {
+    const s = this.spin;
+    if (!s) return;
+    if (this.flight || this.dragging) {
+      this.spin = null;
+      return;
+    }
+    const decay = Math.exp(-dt / SPIN_TAU);
+    const k = SPIN_TAU * (1 - decay);
+    if (s.orbit && this.target) this.orbit(s.yaw * k, s.pitch * k);
+    else this.look(s.yaw * k, s.pitch * k);
+    s.yaw *= decay;
+    s.pitch *= decay;
+    if (Math.hypot(s.yaw, s.pitch) < (this.camera.fov * Math.PI) / 180 * 0.01) this.spin = null;
   }
 
   update(dt) {
@@ -237,14 +491,26 @@ export class FlightControls {
       if (roll) {
         this.quat.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), roll * dt * 1.2));
       }
+      let boost = k.has('ShiftLeft') || k.has('ShiftRight') ? 8 : 1;
+      if (mv.lengthSq()) mv.normalize();
+      // The thumbstick is analog: a small push creeps, a full push matches the keys.
+      const st = this.stick;
+      if (st.x || st.y) {
+        mv.x += st.x;
+        mv.z -= st.y;
+        boost = Math.max(boost, st.boost || 1);
+        if (mv.lengthSq() > 1) mv.normalize();
+      }
       if (mv.lengthSq()) {
-        const boost = k.has('ShiftLeft') || k.has('ShiftRight') ? 8 : 1;
         const speed = Math.max(this.zoomDist ?? this.nearest, 1e-12) * this.speedFactor * boost;
-        mv.normalize().applyQuaternion(this.quat).multiplyScalar(speed * dt);
+        mv.applyQuaternion(this.quat).multiplyScalar(speed * dt);
         this.position = [this.position[0] + mv.x, this.position[1] + mv.y, this.position[2] + mv.z];
         this.target = null;
+        this.spin = null;
       }
     }
+    this._coast(dt);
+    this.onFrame?.(dt);
     this.camera.quaternion.copy(this.quat);
     this.camera.position.set(0, 0, 0);
     this.camera.updateMatrixWorld();
