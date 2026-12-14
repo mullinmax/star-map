@@ -14,6 +14,7 @@ import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, observerFrame } from './sky.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
+import { setupNav } from './nav.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const PC_PER_RSUN = 2.25461e-8;
@@ -288,6 +289,9 @@ async function main() {
     controls.flyTo([...p], Math.max(Math.hypot(...p) * 0.02, Math.min(d * 0.1, 1)), 0);
   }
 
+  // Thumbstick, sky compass, gyro mode and the gesture coach.
+  setupNav({ controls, camera, ui, getFrame: () => (observer ? observerFrame(observer.lat, observer.lon, simTime) : null) });
+
   ui.onDateChange = () => {
     simTime = ui.simTime();
     placeObserver();
@@ -459,9 +463,11 @@ async function main() {
 
   // Click picking: brightest visible object near the cursor.
   renderer.domElement.addEventListener('pointerup', async (e) => {
-    if (controls.moved > 5) return;
+    // Pointer events have no click count, so the controls count taps (mouse and touch).
+    if (!controls.tap) return;
+    const twice = controls.tap.count >= 2;
     const gi = groups.pick(e.clientX, e.clientY, camera, controls.position);
-    if (gi >= 0) return groups.pickMember(gi, e.detail >= 2);
+    if (gi >= 0) return groups.pickMember(gi, twice);
     const hit = pick(e.clientX, e.clientY);
     if (!hit) {
       selected = null;
@@ -470,7 +476,7 @@ async function main() {
       return;
     }
     const obj = await getObject(hit.layer, hit.node.key, hit.i);
-    if (obj) select(obj, e.detail >= 2);
+    if (obj) select(obj, twice);
   });
 
   function pick(px, py) {
