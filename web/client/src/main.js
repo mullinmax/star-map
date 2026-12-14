@@ -197,6 +197,7 @@ async function main() {
     controls.quat.setFromRotationMatrix(m);
     controls.zoomDist = 2e-8;
     controls.fovZoom = true;
+    controls.upAxis = zenith.clone();
     ground.material.uniforms.uZenith.value.copy(zenith);
     ground.visible = true;
     skyBtn.classList.add('active');
@@ -204,6 +205,7 @@ async function main() {
   function leaveObserver() {
     observer = null;
     controls.fovZoom = false;
+    controls.upAxis = null;
     if (camera.fov !== 60) {
       camera.fov = 60;
       resize();
