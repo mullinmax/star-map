@@ -68,3 +68,35 @@ def test_tap_login_url():
     s = Sess()
     assert Tap("https://gea.esac.esa.int/tap-server/tap", s).login("u", "p")
     assert s.url == "https://gea.esac.esa.int/tap-server/login"
+
+
+def test_tap_job_running_too_long_is_dropped(monkeypatch):
+    """A job stuck executing past our own limit raises TapTimeout (so it gets split) and is deleted."""
+    import pytest
+    from starmap_collector import net
+
+    clock = {"t": 0.0}
+    monkeypatch.setattr(net.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(net.time, "sleep", lambda s: clock.__setitem__("t", clock["t"] + s))
+
+    class R:
+        def __init__(self, status=200, text="", headers=None):
+            self.status_code, self.text, self.headers, self.url = status, text, headers or {}, ""
+
+    class Sess:
+        deleted = []
+
+        def post(self, url, **kw):
+            return R(303, headers={"Location": "https://tap.example/tap/async/job1"})
+
+        def get(self, url, **kw):
+            return R(text="EXECUTING")
+
+        def delete(self, url, **kw):
+            self.deleted.append(url)
+
+    s = Sess()
+    tap = net.Tap("https://tap.example/tap", s)
+    with pytest.raises(net.TapTimeout):
+        tap.run_async("SELECT 1")
+    assert s.deleted == ["https://tap.example/tap/async/job1"]

@@ -43,8 +43,10 @@ class Config:
     # anonymous ones (60 s), so far fewer, larger queries.
     gaia_user: str = field(default_factory=lambda: _env("STARMAP_GAIA_USER", ""))
     gaia_password: str = field(default_factory=lambda: _env("STARMAP_GAIA_PASSWORD", ""))
-    # Gaia async TAP jobs to run at once.
-    gaia_parallel: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_PARALLEL", "2")))
+    # Gaia async TAP jobs to run at once, and the pause in seconds before each new job.
+    # Kept gentle on purpose: the archive is a shared public service.
+    gaia_parallel: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_PARALLEL", "1")))
+    gaia_pause: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_PAUSE", "5")))
     # During a long Gaia download, publish an intermediate build after each finished
     # magnitude band if the live build is older than this many hours.  0 = only build at the end.
     build_every_hours: float = field(default_factory=lambda: float(_env("STARMAP_BUILD_EVERY_HOURS", "24")))

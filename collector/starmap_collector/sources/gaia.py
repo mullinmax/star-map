@@ -290,7 +290,7 @@ def staged_parts(staging) -> list:
 
 
 def fetch(cfg, staging, sess, on_band=None) -> dict:
-    tap = Tap(cfg.gaia_tap_url, sess)
+    tap = Tap(cfg.gaia_tap_url, sess, pause=cfg.gaia_pause)
     if cfg.gaia_user and cfg.gaia_password:
         if tap.login(cfg.gaia_user, cfg.gaia_password):
             log.info("gaia: signed in to the archive as %s", cfg.gaia_user)
