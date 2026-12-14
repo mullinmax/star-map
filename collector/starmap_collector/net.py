@@ -26,6 +26,23 @@ def _page_text(html: str) -> str:
     return " ".join(unescape(text).split())
 
 
+def brief(text: str, limit: int = 200) -> str:
+    """One short log-friendly line for a server response (HTML pages reduced to title and text)."""
+    if "<" in text[:200] and re.search(r"(?i)<(!doctype|html)", text[:500]):
+        m = re.search(r"(?is)<title[^>]*>(.*?)</title>", text)
+        title = " ".join(unescape(m.group(1)).split()) if m else ""
+        text = f"web page: {title}" if title else _page_text(text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+UWS_PHASES = {"PENDING", "QUEUED", "EXECUTING", "COMPLETED", "ERROR", "ABORTED", "HELD", "SUSPENDED", "ARCHIVED", "UNKNOWN"}
+
+
+class ArchiveUnavailable(RuntimeError):
+    """The service answered with something other than TAP (a maintenance page, a proxy error)."""
+
+
 class TapTimeout(Exception):
     """The TAP service stopped a job at its execution time limit; a smaller query may pass."""
 
@@ -44,7 +61,9 @@ def retry(fn, attempts: int = 5, base_delay: float = 5.0):
             if i == attempts - 1:
                 raise
             delay = base_delay * (2**i)
-            log.warning("request failed (%s), retrying in %.0fs", exc, delay)
+            if isinstance(exc, ArchiveUnavailable):
+                delay = max(delay, 300)  # maintenance usually lasts a while; don't hammer it
+            log.warning("request failed (%s), retrying in %.0fs", brief(str(exc), 300), delay)
             time.sleep(delay)
 
 
@@ -148,7 +167,12 @@ class Tap:
                 allow_redirects=False,
             )
             if r.status_code not in (200, 303):
+                if r.status_code >= 500 or "html" in r.headers.get("Content-Type", ""):
+                    raise ArchiveUnavailable(f"HTTP {r.status_code}: {brief(r.text)}")
                 r.raise_for_status()
+            if not r.headers.get("Location") and "/async/" not in r.url:
+                # No job was created; typically a maintenance page served with status 200.
+                raise ArchiveUnavailable(f"no job created: {brief(r.text)}")
             job_url = r.headers.get("Location") or r.url
             if not job_url.startswith("http"):
                 job_url = f"{self.base}/async/{job_url.rsplit('/', 1)[-1]}"
@@ -158,7 +182,10 @@ class Tap:
                 last_note = start
                 delay = poll
                 while True:
-                    phase = self.sess.get(f"{job_url}/phase", timeout=60).text.strip().upper()
+                    raw_phase = self.sess.get(f"{job_url}/phase", timeout=60).text.strip()
+                    phase = raw_phase.upper()
+                    if phase not in UWS_PHASES:
+                        raise ArchiveUnavailable(f"unexpected job status: {brief(raw_phase)}")
                     if phase == "COMPLETED":
                         break
                     if phase in ("ERROR", "ABORTED"):
@@ -209,8 +236,8 @@ class Tap:
             text = self.sess.get(f"{job_url}/error", timeout=60).text
             try:
                 root = ET.fromstring(text)
-                return " ".join(t.strip() for t in root.itertext() if t.strip())[:500]
+                return brief(" ".join(t.strip() for t in root.itertext() if t.strip()), 500)
             except ET.ParseError:
-                return text[:500]
+                return brief(text, 500)
         except requests.RequestException as exc:
             return str(exc)
