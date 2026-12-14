@@ -16,6 +16,10 @@ log = logging.getLogger(__name__)
 USER_AGENT = "star-map-collector/1.0 (+https://github.com/mullinmax/star-map)"
 
 
+class TapTimeout(Exception):
+    """The TAP service stopped a job at its execution time limit; a smaller query may pass."""
+
+
 def session() -> requests.Session:
     s = requests.Session()
     s.headers["User-Agent"] = USER_AGENT
@@ -68,6 +72,18 @@ class Tap:
         self.base = base_url.rstrip("/")
         self.sess = sess or session()
 
+    def login(self, user: str, password: str) -> bool:
+        """Sign in (ESA Gaia archive style), which raises the per job time and row limits."""
+        try:
+            r = self.sess.post(f"{self.base}/login", data={"username": user, "password": password}, timeout=60)
+            ok = r.status_code < 400
+        except requests.RequestException as exc:
+            log.warning("TAP login failed: %s", exc)
+            return False
+        if not ok:
+            log.warning("TAP login failed: HTTP %d", r.status_code)
+        return ok
+
     def sync(self, adql: str, timeout: int = 600) -> pd.DataFrame:
         def _go():
             r = self.sess.post(
@@ -106,6 +122,9 @@ class Tap:
                     break
                 if phase in ("ERROR", "ABORTED"):
                     detail = self._error(job_url)
+                    if "execution time" in detail.lower():
+                        # Not retried as is: the caller splits the query instead.
+                        raise TapTimeout(detail)
                     raise RuntimeError(f"TAP job {phase}: {detail}")
                 if time.time() - start > max_wait:
                     raise TimeoutError(f"TAP job did not finish in {max_wait}s")

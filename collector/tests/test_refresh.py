@@ -149,7 +149,7 @@ def test_row_capped_answers_are_split(tmp_path, monkeypatch):
     import re
 
     cfg, queries = _setup(tmp_path, monkeypatch, 4)
-    gaia._seen_cap["rows"] = 0
+    gaia._limit["rows"] = 0
     per_id = 1e-3 * 2 / (gaia.HEALPIX12_PIXELS * gaia.SOURCE_ID_PER_PIXEL)  # stars per source_id unit
     total = 4000
 
@@ -170,7 +170,7 @@ def test_row_capped_answers_are_split(tmp_path, monkeypatch):
     st = Staging(cfg.staging_dir, "gaia")
     staged = pd.concat([pd.read_parquet(p) for p in gaia.staged_parts(st)])
     assert len(staged) == total and staged["source_id"].is_unique
-    gaia._seen_cap["rows"] = 0
+    gaia._limit["rows"] = 0
 
 
 def test_old_capped_chunks_are_refetched(tmp_path, monkeypatch):
@@ -192,3 +192,29 @@ def test_old_capped_chunks_are_refetched(tmp_path, monkeypatch):
     cli.fetch_all(cfg)
     assert any("phot_g_mean_mag >= 3" in q for q in queries)  # the capped chunk again
     assert len(gaia.staged_parts(st)) == 4  # bands 3-4 and 4-4.5
+
+
+def test_timeouts_split_the_query(tmp_path, monkeypatch):
+    """Jobs over a size time out (like the anonymous 60 s limit); they are split until they pass."""
+    import re
+    from starmap_collector.net import TapTimeout
+
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    gaia._limit["rows"] = 0
+    span = gaia.HEALPIX12_PIXELS * gaia.SOURCE_ID_PER_PIXEL
+
+    def slow(self, q, maxrec=None):
+        lo = int(re.search(r"source_id >= (\d+)", q).group(1))
+        hi = int(re.search(r"source_id < (\d+)", q).group(1))
+        if (hi - lo) > span / 16:
+            raise TapTimeout("Maximum execution time (60 s) reached. Job aborted.")
+        queries.append(q)
+        return _fake_raw(q)
+
+    monkeypatch.setattr(gaia.Tap, "run_async", slow)
+    res = cli.fetch_all(cfg)
+    assert "error" not in res["gaia"]
+    st = Staging(cfg.staging_dir, "gaia")
+    assert len(gaia.staged_parts(st)) == 2
+    assert len(queries) >= 16
+    gaia._limit["rows"] = 0
