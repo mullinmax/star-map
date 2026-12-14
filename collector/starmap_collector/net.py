@@ -75,13 +75,22 @@ class Tap:
     def login(self, user: str, password: str) -> bool:
         """Sign in (ESA Gaia archive style), which raises the per job time and row limits."""
         try:
-            r = self.sess.post(f"{self.base}/login", data={"username": user, "password": password}, timeout=60)
+            r = self.sess.post(
+                f"{self.base}/login",
+                data={"username": user, "password": password},
+                headers={"Accept": "text/plain"},
+                timeout=60,
+            )
             ok = r.status_code < 400
         except requests.RequestException as exc:
             log.warning("TAP login failed: %s", exc)
             return False
         if not ok:
-            log.warning("TAP login failed: HTTP %d", r.status_code)
+            detail = " ".join(r.text.split())[:300]
+            log.warning(
+                "TAP login failed: HTTP %d %s: %s (user %r, password of %d characters)",
+                r.status_code, r.reason, detail, user, len(password),
+            )
         return ok
 
     def sync(self, adql: str, timeout: int = 600) -> pd.DataFrame:
