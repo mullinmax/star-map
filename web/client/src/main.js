@@ -405,10 +405,13 @@ async function main() {
         hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))] += w;
       }
     }
+    // Stars are drawn in CSS pixels, so a phone screen holds far fewer of them than a
+    // monitor before the field turns to porridge: scale the target with the screen area.
+    const brightTarget = SKY_BRIGHT_TARGET * Math.min(1.5, Math.max(0.3, (innerWidth * innerHeight) / 1_300_000));
     let acc = 0, goal = deepestLoaded;
     for (let i = 0; i < HIST_N; i++) {
       acc += hist[i];
-      if (acc >= SKY_BRIGHT_TARGET) {
+      if (acc >= brightTarget) {
         goal = HIST_MIN + (i + 1) * HIST_STEP;
         break;
       }
@@ -424,7 +427,7 @@ async function main() {
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
     const screenSr = 4 * Math.asin(Math.sin(hfov / 2) * Math.sin(vfov / 2));
-    const pixels = innerWidth * innerHeight * renderer.getPixelRatio() ** 2;
+    const pixels = innerWidth * innerHeight; // star sizes are in CSS pixels
     const coverage = (faint * (screenSr / (4 * Math.PI)) * 6) / pixels;
     floorGoal = Math.min(0.3, 0.12 / Math.max(coverage, 1e-6));
   }
