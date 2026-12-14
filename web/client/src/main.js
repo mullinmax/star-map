@@ -288,6 +288,11 @@ async function main() {
     controls.flyTo([...p], Math.max(Math.hypot(...p) * 0.02, Math.min(d * 0.1, 1)), 0);
   }
 
+  // The object card was closed by hand: drop the selection with it.
+  ui.onInfoClose = () => {
+    selected = null;
+    controls.target = null;
+  };
   ui.onDateChange = () => {
     simTime = ui.simTime();
     placeObserver();
