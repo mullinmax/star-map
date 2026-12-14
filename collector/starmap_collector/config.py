@@ -39,6 +39,10 @@ class Config:
     gaia_bright_limit: float = field(default_factory=lambda: float(_env("STARMAP_GAIA_BRIGHT_LIMIT", "3")))
     # Number of sky chunks for Gaia queries.  0 = choose from the magnitude limit.
     gaia_chunks: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_CHUNKS", "0")))
+    # Optional ESA Gaia archive account: signed in jobs get far longer time limits than
+    # anonymous ones (60 s), so far fewer, larger queries.
+    gaia_user: str = field(default_factory=lambda: _env("STARMAP_GAIA_USER", ""))
+    gaia_password: str = field(default_factory=lambda: _env("STARMAP_GAIA_PASSWORD", ""))
     # Gaia async TAP jobs to run at once.
     gaia_parallel: int = field(default_factory=lambda: int(_env("STARMAP_GAIA_PARALLEL", "2")))
     # During a long Gaia download, publish an intermediate build after each finished

@@ -15,6 +15,9 @@ services:
       STARMAP_SOURCES: ${STARMAP_SOURCES:-solar,hyg,openngc,exoplanets,gaia}
       # Faintest Gaia G magnitude. 12 is ~3M stars; 21 is the full 1.8 billion (hundreds of GB).
       STARMAP_GAIA_MAG_LIMIT: ${STARMAP_GAIA_MAG_LIMIT:-12}
+      # Optional ESA Gaia archive account: longer job time limits, so far fewer queries.
+      STARMAP_GAIA_USER: ${STARMAP_GAIA_USER:-}
+      STARMAP_GAIA_PASSWORD: ${STARMAP_GAIA_PASSWORD:-}
       # Check weekly. Fixed catalogues are never re-downloaded on a schedule (only when
       # their settings change); the small exoplanet table refreshes every STARMAP_REFRESH_DAYS,
       # and the rebuild is skipped when nothing changed. Raising the Gaia limit only fetches the new bands.

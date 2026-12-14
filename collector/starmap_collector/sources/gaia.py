@@ -21,7 +21,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from .. import astro
-from ..net import Tap
+from ..net import Tap, TapTimeout
 
 log = logging.getLogger(__name__)
 
@@ -96,31 +96,49 @@ def looks_truncated(n_rows: int) -> bool:
     return n_rows >= 1000 and n_rows % 1000 == 0
 
 
-# Largest row limit seen so far, so later chunks are pre-split instead of hitting it again.
-_seen_cap = {"rows": 0}
+# Rows one query can safely return, learned from row limits and time outs, so later
+# chunks are pre-split instead of hitting the same limit again.
+_limit = {"rows": 0.0}
+
+
+def _learn(rows: float) -> None:
+    rows = max(rows, 2000.0)
+    _limit["rows"] = rows if not _limit["rows"] else min(_limit["rows"], rows)
 
 
 def fetch_range(tap, a: int, b: int, bright: float, faint: float, expect: float = 0, depth: int = 0) -> pd.DataFrame:
-    """Query source_id range [a, b), splitting it while the answer looks cut off by a row limit."""
-    cap = _seen_cap["rows"]
-    pieces = int(np.ceil(expect * 1.3 / cap)) if cap and expect > cap * 0.8 else 1
-    if pieces > 1 and b - a >= pieces:
+    """Query source_id range [a, b), splitting it while the answer is cut off by a row limit
+    or the job runs into the archive's execution time limit."""
+    lim = _limit["rows"]
+    pieces = int(np.ceil(expect * 1.3 / lim)) if lim and expect > lim else 1
+    if pieces > 1 and b - a >= pieces and depth < 16:
         edges = np.linspace(a, b, pieces + 1).astype(np.int64)
         return pd.concat(
             [fetch_range(tap, int(x), int(y), bright, faint, expect / pieces, depth + 1) for x, y in zip(edges[:-1], edges[1:])],
             ignore_index=True,
         )
-    raw = tap.run_async(QUERY.format(lo=a, hi=b, bright=bright, faint=faint), maxrec=MAXREC)
-    if not looks_truncated(len(raw)) or b - a < 2 or depth >= 16:
-        if looks_truncated(len(raw)):
-            log.warning("gaia: source_id %d..%d still returns a round %d rows", a, b, len(raw))
-        return raw
-    _seen_cap["rows"] = max(_seen_cap["rows"], len(raw))
-    log.info("gaia: %d rows for source_id %d..%d looks like a row limit, splitting", len(raw), a, b)
+    can_split = b - a >= 2 and depth < 16
+    try:
+        raw = tap.run_async(QUERY.format(lo=a, hi=b, bright=bright, faint=faint), maxrec=MAXREC)
+    except TapTimeout:
+        if not can_split:
+            raise
+        log.info("gaia: source_id %d..%d timed out, splitting", a, b)
+        if expect:
+            _learn(expect * 0.6)
+    else:
+        if not looks_truncated(len(raw)) or not can_split:
+            if lim and expect >= lim * 0.5 and not looks_truncated(len(raw)):
+                _limit["rows"] = lim * 1.05  # creep back up after a slow spell on the archive
+            if looks_truncated(len(raw)):
+                log.warning("gaia: source_id %d..%d still returns a round %d rows", a, b, len(raw))
+            return raw
+        log.info("gaia: %d rows for source_id %d..%d looks like a row limit, splitting", len(raw), a, b)
+        _learn(len(raw) * 0.9)
+        expect = max(expect, len(raw) * 2)
     mid = (a + b) // 2
-    half = max(expect, len(raw) * 2) / 2
     return pd.concat(
-        [fetch_range(tap, a, mid, bright, faint, half, depth + 1), fetch_range(tap, mid, b, bright, faint, half, depth + 1)],
+        [fetch_range(tap, a, mid, bright, faint, expect / 2, depth + 1), fetch_range(tap, mid, b, bright, faint, expect / 2, depth + 1)],
         ignore_index=True,
     )
 
@@ -273,6 +291,9 @@ def staged_parts(staging) -> list:
 
 def fetch(cfg, staging, sess, on_band=None) -> dict:
     tap = Tap(cfg.gaia_tap_url, sess)
+    if cfg.gaia_user and cfg.gaia_password:
+        if tap.login(cfg.gaia_user, cfg.gaia_password):
+            log.info("gaia: signed in to the archive as %s", cfg.gaia_user)
     state = BandState(staging)
     todo = state.plan(cfg)
     if not todo:

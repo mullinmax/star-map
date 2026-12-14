@@ -98,6 +98,7 @@ Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
 | `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
 | `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
 | `STARMAP_GAIA_CHUNKS` | auto | Sky chunks (async TAP jobs) per magnitude band |
+| `STARMAP_GAIA_USER` / `STARMAP_GAIA_PASSWORD` | empty | Optional ESA Gaia archive account ([register here](https://www.cosmos.esa.int/web/gaia-users/register)). Anonymous jobs are stopped after 60 s, so queries get split very small; signed in jobs can run much longer |
 | `STARMAP_GAIA_PARALLEL` | `2` | Gaia TAP jobs running at once |
 | `STARMAP_BUILD_EVERY_HOURS` | `24` | During a long Gaia download, publish an intermediate build after a finished magnitude band when the live build is older than this. 0 builds only at the end |
 | `STARMAP_SCHEDULE_HOURS` | `0` (compose: `168`) | Rerun the pipeline every N hours; 0 runs once |
@@ -128,7 +129,8 @@ Restarting the collector mid download is safe: every finished chunk is kept and
 the next start carries on from the first missing chunk. If a source fails (the
 archive is down, say), the next attempt comes within the hour instead of at the
 next scheduled run. Answers cut off by the archive's row limit (a round number
-of rows) are split into smaller queries automatically.
+of rows) or stopped at the archive's execution time limit are split into
+smaller queries automatically.
 
 ## Controls
 
