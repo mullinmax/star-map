@@ -533,7 +533,25 @@ async function main() {
   let systemCheck = 0;
   const v = new THREE.Vector3();
 
+  // Resolution governor: the photographic pipeline is fragment heavy, so when a device
+  // cannot hold about 30 fps the drawing buffer shrinks a step (never below 1x on desktop,
+  // 0.75x on phones) instead of the whole view stuttering.  It only ever steps down.
+  let slowMs = 0, frameMs = 16;
+  const minRatio = Math.min(matchMedia('(pointer: coarse)').matches ? 0.75 : 1, renderer.getPixelRatio());
+  function govern(rawDt) {
+    if (rawDt > 1 || document.hidden) return; // tab was in the background
+    frameMs += (rawDt * 1000 - frameMs) * 0.1;
+    slowMs = frameMs > 36 ? slowMs + rawDt * 1000 : 0;
+    const r = renderer.getPixelRatio();
+    if (slowMs > 2500 && r > minRatio) {
+      renderer.setPixelRatio(Math.max(minRatio, r * 0.8));
+      resize();
+      slowMs = 0;
+      frameMs = 16;
+    }
+  }
   function frame(now) {
+    govern((now - last) / 1000);
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
 
