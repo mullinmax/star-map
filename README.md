@@ -90,8 +90,13 @@ behind NAT can connect. The default is Google's public STUN server. Set
 | `gaia` | Gaia DR3 with Bailer-Jones distances, via ESA TAP | on, G < 12 |
 | `glade` | GLADE+ galaxy catalogue (22M galaxies, 6 GB download) | off |
 
-Duplicates are matched by sky position plus loose distance and brightness
-checks, since distance estimates for one object differ between catalogues.
+Gaia and HYG stars are paired using Gaia's official Hipparcos cross-match
+(`gaiadr3.hipparcos2_best_neighbour`, fetched automatically with `gaia`). For
+each of those stars the build keeps whichever parallax is more precise (Gaia's
+published Bailer-Jones distance, or Hipparcos for some of the brightest stars)
+and HYG's directly measured V magnitude. Other duplicates are matched by sky
+position and brightness only, never by distance, since the direction to a star
+is measured far more precisely than how far away it is.
 Gaia is the backbone for stars; HYG names and exoplanet systems are merged into
 the matching Gaia rows. OpenNGC is preferred over GLADE+ for galaxies.
 Positions are compared at the Gaia epoch (HYG is propagated by proper motion).

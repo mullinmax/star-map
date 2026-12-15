@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from . import astro, tiles
-from .dedup import merge_small, name_rank, stream_dedup
+from .dedup import merge_small, official_pairs, name_rank, stream_dedup
 from .octree import LAYER_HALF_SIZE, Node, build_subtree, iter_post_order, key_bounds, select_brightest
 from .partition import BucketStore
 from .schema import Staging, normalise
@@ -156,7 +156,16 @@ def _layer_streams(cfg, layer: str):
     if big_parts:
         parts = (pd.read_parquet(p) for p in big_parts)
         keep = "stream" if layer == "stars" else "small"
-        yield from stream_dedup(small, parts, layer, keep=keep)
+        official = None
+        if layer == "stars":
+            from .sources import gaia_hip
+
+            xm = gaia_hip.load(Staging(cfg.staging_dir, "gaia_hip")) if "gaia_hip" in cfg.sources else None
+            if xm is not None:
+                parts = (gaia_hip.apply(p, xm) for p in parts)
+                small = small.reset_index(drop=True)
+                official = official_pairs(small, xm)
+        yield from stream_dedup(small, parts, layer, keep=keep, official=official)
     else:
         yield small
 

@@ -67,6 +67,12 @@ class Config:
     # How many finished builds to keep on disk (the live one included).
     keep_builds: int = field(default_factory=lambda: int(_env("STARMAP_KEEP_BUILDS", "2")))
 
+    def __post_init__(self) -> None:
+        # Gaia's official Hipparcos cross-match is small and always goes with Gaia.
+        # It is fetched first, since the first full Gaia download can take days.
+        if "gaia" in self.sources and "gaia_hip" not in self.sources:
+            self.sources.insert(self.sources.index("gaia"), "gaia_hip")
+
     @property
     def staging_dir(self) -> Path:
         return self.data_dir / "staging"

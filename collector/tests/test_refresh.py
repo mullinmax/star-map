@@ -1,6 +1,7 @@
 """Refetch policy: settings changes, incremental Gaia magnitude bands, skipped rebuilds."""
 
 import numpy as np
+import pytest
 import pandas as pd
 
 from starmap_collector import __main__ as cli
@@ -8,7 +9,13 @@ from starmap_collector import sources
 from starmap_collector.build import build
 from starmap_collector.config import Config
 from starmap_collector.schema import Staging
-from starmap_collector.sources import gaia
+from starmap_collector.sources import gaia, gaia_hip
+
+
+@pytest.fixture(autouse=True)
+def _no_hip_xmatch(monkeypatch):
+    """These tests count Gaia band queries; the small cross-match fetch is tested elsewhere."""
+    monkeypatch.setattr(gaia_hip, "fetch", lambda cfg, staging, sess: {})
 
 
 def _fake_raw(query: str) -> pd.DataFrame:
