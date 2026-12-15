@@ -10,11 +10,13 @@ import asyncio
 import json
 import logging
 import os
+import resource
 import secrets
 import sqlite3
 import threading
 import time
 from collections import OrderedDict
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -33,52 +35,125 @@ MAX_SHARD_CONNECTIONS = int(os.environ.get("STARMAP_MAX_OPEN_SHARDS", "256"))
 IMMUTABLE = "public, max-age=31536000, immutable"
 
 
+def _raise_file_limit() -> None:
+    """Containers often start with a soft limit of 1024 open files; use the hard limit instead."""
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = hard if hard != resource.RLIM_INFINITY else 65536
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+            log.info("raised open file limit from %d to %d", soft, want)
+    except (ValueError, OSError) as e:
+        log.warning("could not raise open file limit: %s", e)
+
+
+_raise_file_limit()
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+    con.execute("PRAGMA query_only=1")
+    return con
+
+
+class ConnectionPool:
+    """One bounded pool of read only SQLite connections shared by every thread and build.
+
+    A connection is used by one request at a time (checked out, then returned).
+    Idle connections are kept for reuse and the least recently used are closed
+    once more than `limit` are open, so the number of open files stays bounded
+    no matter how many worker threads or users there are.  Connections into a
+    retired build are closed as soon as they are idle, so deleted shard files
+    do not keep using disk space.
+    """
+
+    def __init__(self, limit: int):
+        self.limit = max(1, limit)
+        self._lock = threading.Lock()
+        self._idle: OrderedDict[int, tuple[tuple[Path, str], sqlite3.Connection]] = OrderedDict()
+        self._idle_by_key: dict[tuple[Path, str], list[int]] = {}
+        self._retired: set[Path] = set()
+        self.open = 0
+
+    def _pop_idle(self, cid: int) -> sqlite3.Connection:
+        key, con = self._idle.pop(cid)
+        ids = self._idle_by_key[key]
+        ids.remove(cid)
+        if not ids:
+            del self._idle_by_key[key]
+        return con
+
+    def _close(self, con: sqlite3.Connection) -> None:
+        self.open -= 1
+        try:
+            con.close()
+        except sqlite3.Error:
+            pass
+
+    def _trim(self) -> None:
+        while self.open > self.limit and self._idle:
+            self._close(self._pop_idle(next(iter(self._idle))))
+
+    @contextmanager
+    def connection(self, build: Path, rel: str):
+        key = (build, rel)
+        with self._lock:
+            ids = self._idle_by_key.get(key)
+            con = self._pop_idle(ids[-1]) if ids else None
+            if con is None:
+                self.open += 1
+                self._trim()
+        if con is None:
+            try:
+                con = _connect(build / rel)
+            except BaseException:
+                with self._lock:
+                    self.open -= 1
+                raise
+        try:
+            yield con
+        finally:
+            with self._lock:
+                if build in self._retired or self.open > self.limit:
+                    self._close(con)
+                else:
+                    self._idle[id(con)] = (key, con)
+                    self._idle_by_key.setdefault(key, []).append(id(con))
+
+    def retire(self, build: Path) -> None:
+        """Close idle connections into a build that is no longer served."""
+        with self._lock:
+            self._retired.add(build)
+            for cid in [c for c, (k, _) in self._idle.items() if k[0] == build]:
+                self._close(self._pop_idle(cid))
+
+
+pool = ConnectionPool(MAX_SHARD_CONNECTIONS)
+
+
 class Build:
     """One collector build: the index plus lazily opened shard files."""
 
     def __init__(self, path: Path):
         self.path = path
         self.id = path.name
-        self._local = threading.local()
-        idx = self._connect(path / "index.sqlite")
-        self.meta = {k: json.loads(v) for k, v in idx.execute("SELECT key, value FROM meta")}
-        self.layers = {n: json.loads(m) for n, m in idx.execute("SELECT name, meta FROM layers")}
-        self.shards: dict[str, dict[str, str]] = {}
-        for layer, key, file in idx.execute("SELECT layer, key, file FROM shards"):
-            self.shards.setdefault(layer, {})[key] = file
+        with closing(_connect(path / "index.sqlite")) as idx:
+            self.meta = {k: json.loads(v) for k, v in idx.execute("SELECT key, value FROM meta")}
+            self.layers = {n: json.loads(m) for n, m in idx.execute("SELECT name, meta FROM layers")}
+            self.shards: dict[str, dict[str, str]] = {}
+            for layer, key, file in idx.execute("SELECT layer, key, file FROM shards"):
+                self.shards.setdefault(layer, {})[key] = file
         self.top_keys: dict[str, set[str]] = {}
         for layer, m in self.layers.items():
             keys = set()
             if m.get("top_file"):
-                top = self._connect(path / m["top_file"])
-                keys = {k for (k,) in top.execute("SELECT key FROM nodes")}
-                top.close()
+                with closing(_connect(path / m["top_file"])) as top:
+                    keys = {k for (k,) in top.execute("SELECT key FROM nodes")}
             self.top_keys[layer] = keys
-        idx.close()
 
-    @staticmethod
-    def _connect(path: Path) -> sqlite3.Connection:
-        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
-        con.execute("PRAGMA query_only=1")
-        return con
-
-    def _conns(self) -> OrderedDict:
-        c = getattr(self._local, "conns", None)
-        if c is None:
-            c = self._local.conns = OrderedDict()
-        return c
-
-    def con(self, rel: str) -> sqlite3.Connection:
-        conns = self._conns()
-        if rel in conns:
-            conns.move_to_end(rel)
-            return conns[rel]
-        con = self._connect(self.path / rel)
-        conns[rel] = con
-        while len(conns) > MAX_SHARD_CONNECTIONS:
-            _, old = conns.popitem(last=False)
-            old.close()
-        return conns[rel]
+    def con(self, rel: str):
+        """Borrow a connection to one of this build's files: `with build.con(rel) as con: ...`"""
+        return pool.connection(self.path, rel)
 
     def locate(self, layer: str, key: str) -> str | None:
         """File holding a node: the layer's top file above the shards, else the shard prefixing it."""
@@ -97,23 +172,27 @@ class Build:
         f = self.locate(layer, key)
         if f is None:
             return None
-        row = self.con(f).execute("SELECT tile FROM nodes WHERE key=?", (key,)).fetchone()
+        with self.con(f) as con:
+            row = con.execute("SELECT tile FROM nodes WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
 
     def obj(self, layer: str, key: str, i: int) -> dict | None:
         f = self.locate(layer, key)
         if f is None:
             return None
-        cur = self.con(f).execute("SELECT * FROM objects WHERE node=? AND i=?", (key, i))
-        row = cur.fetchone()
+        with self.con(f) as con:
+            cur = con.execute("SELECT * FROM objects WHERE node=? AND i=?", (key, i))
+            row = cur.fetchone()
+            cols = [d[0] for d in cur.description] if row else None
         if row is None:
             return None
-        rec = dict(zip([d[0] for d in cur.description], row))
+        rec = dict(zip(cols, row))
         rec["layer"] = layer
         rec["aliases"] = [a for a in (rec.get("aliases") or "").split("|") if a]
         sys_id = rec.get("system_id")
         if sys_id:
-            rows = self.con("index.sqlite").execute("SELECT data FROM planets WHERE system_id=?", (sys_id,))
+            with self.con("index.sqlite") as con:
+                rows = con.execute("SELECT data FROM planets WHERE system_id=?", (sys_id,)).fetchall()
             rec["planets"] = [json.loads(d) for (d,) in rows]
         return rec
 
@@ -121,11 +200,12 @@ class Build:
         q = q.strip().lower()
         if not q:
             return []
-        rows = self.con("index.sqlite").execute(
-            "SELECT display, layer, node, i, absmag FROM names WHERE name_lc >= ? AND name_lc < ? "
-            "ORDER BY (name_lc = ?) DESC, absmag LIMIT ?",
-            (q, q + "￿", q, limit * 3),
-        ).fetchall()
+        with self.con("index.sqlite") as con:
+            rows = con.execute(
+                "SELECT display, layer, node, i, absmag FROM names WHERE name_lc >= ? AND name_lc < ? "
+                "ORDER BY (name_lc = ?) DESC, absmag LIMIT ?",
+                (q, q + "￿", q, limit * 3),
+            ).fetchall()
         out, seen = [], set()
         for display, layer, node, i, absmag in rows:
             if (layer, node, i) in seen:
@@ -143,13 +223,16 @@ class Build:
     def lookup(self, names: list[str]) -> dict[str, dict]:
         """Exact (case insensitive) name matches, brightest first, for star groups."""
         out: dict[str, dict] = {}
-        con = self.con("index.sqlite")
-        for name in dict.fromkeys(names):
-            row = con.execute(
-                "SELECT layer, node, i FROM names WHERE name_lc = ? ORDER BY absmag LIMIT 1", (name.strip().lower(),)
-            ).fetchone()
-            if not row:
-                continue
+        found = []
+        with self.con("index.sqlite") as con:
+            for name in dict.fromkeys(names):
+                row = con.execute(
+                    "SELECT layer, node, i FROM names WHERE name_lc = ? ORDER BY absmag LIMIT 1",
+                    (name.strip().lower(),),
+                ).fetchone()
+                if row:
+                    found.append((name, row))
+        for name, row in found:
             o = self.obj(*row)
             if o:
                 out[name] = {"name": o["name"], "layer": row[0], "node": row[1], "i": row[2],
@@ -181,7 +264,7 @@ class Store:
                 self.current_id = bid
                 log.info("serving build %s", bid)
             for old in [b for b in self.builds if b != self.current_id and not (self.root / b).exists()]:
-                del self.builds[old]
+                pool.retire(self.builds.pop(old).path)
 
     def current(self) -> Build:
         self.refresh()
@@ -192,9 +275,11 @@ class Store:
     def get(self, build_id: str) -> Build:
         self.refresh()
         b = self.builds.get(build_id)
-        if b is None and (self.root / build_id / "index.sqlite").exists() and build_id.startswith("build-"):
+        if b is None and build_id.startswith("build-") and (self.root / build_id / "index.sqlite").exists():
             with self._lock:
-                b = self.builds[build_id] = Build(self.root / build_id)
+                b = self.builds.get(build_id)
+                if b is None:
+                    b = self.builds[build_id] = Build(self.root / build_id)
         if b is None:
             raise HTTPException(410, "build no longer available, reload /api/meta")
         return b
