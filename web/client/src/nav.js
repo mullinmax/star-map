@@ -146,7 +146,9 @@ export function setupNav({ controls, camera, ui, getFrame }) {
     if (Math.abs(angleDiff(az, drawn.az)) < 0.05 && Math.abs(alt - drawn.alt) < 0.05 && w === drawn.w) return;
     drawn = { az, alt, w };
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    if (tape.width !== Math.round(w * dpr)) {
+    // Check both: a new canvas is 300x150, which is exactly this tape's width at 125%
+    // display scaling, and a width only test then left the height at 150 (squashed tape).
+    if (tape.width !== Math.round(w * dpr) || tape.height !== Math.round(h * dpr)) {
       tape.width = Math.round(w * dpr);
       tape.height = Math.round(h * dpr);
     }
