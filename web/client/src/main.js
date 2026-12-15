@@ -635,6 +635,7 @@ async function main() {
         position: formatDistance(Math.hypot(...cam)),
         speed: formatDistance((controls.zoomDist ?? controls.nearest) * controls.speedFactor) + '/s',
         onScreen,
+        still: controls.fovZoom,
         extOnScreen,
         customDate: ui.settings.dateMs != null,
         stars: layers.stars?.visiblePoints ?? 0,
@@ -651,7 +652,9 @@ async function main() {
         system: system.active ? system.object.name : null,
       });
       ui.saveView(controls);
-      if (selected) {
+      if (controls.fovZoom) {
+        ui.scale(1, camera.fov, '', true);
+      } else if (selected) {
         ui.scale(Math.hypot(selected.x - cam[0], selected.y - cam[1], selected.z - cam[2]), camera.fov, selected.name);
       } else {
         ui.scale(controls.zoomDist ?? controls.nearest, camera.fov, '');
