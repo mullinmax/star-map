@@ -14,6 +14,7 @@ import pandas as pd
 from .. import astro
 from ..net import download
 from .dso_distances import GALAXY_MPC, MESSIER_LY
+from .dso_orientation import DISC_ORIENTATION
 
 BASE = "https://raw.githubusercontent.com/mattiaverga/OpenNGC/master/database_files/"
 FILES = ["NGC.csv", "addendum.csv"]
@@ -117,6 +118,11 @@ def parse(df: pd.DataFrame) -> pd.DataFrame:
         df["ra"].to_numpy(), df["dec"].to_numpy(), pd.to_numeric(df["PosAng"], errors="coerce").to_numpy(),
         df["axis_ratio"].to_numpy(), seed,
     )
+    # Measured orientations where we have them: the tilt and its direction.
+    for row, (name, ra, dec, s) in enumerate(zip(df["Name"], df["ra"], df["dec"], seed)):
+        if name in DISC_ORIENTATION:
+            incl, pa, near = DISC_ORIENTATION[name]
+            normals_icrs[row] = astro.disc_normal_from_inclination(ra, dec, incl, pa, near, s)
     n = astro.icrs_to_gal(normals_icrs)
     df["nx"], df["ny"], df["nz"] = n[:, 0], n[:, 1], n[:, 2]
 
@@ -138,7 +144,9 @@ def parse(df: pd.DataFrame) -> pd.DataFrame:
 
 def signature(cfg) -> str:
     """Restage when the curated data in this code changes (a new collector image)."""
-    return hashlib.sha256(Path(__file__).read_bytes() + Path(__file__).with_name("dso_distances.py").read_bytes()).hexdigest()[:16]
+    here = Path(__file__)
+    parts = [here, here.with_name("dso_distances.py"), here.with_name("dso_orientation.py"), here.parent.parent / "astro.py"]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in parts)).hexdigest()[:16]
 
 
 def fetch(cfg, staging, sess) -> dict:

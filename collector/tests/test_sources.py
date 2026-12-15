@@ -127,3 +127,30 @@ def test_maintenance_page_is_reported_briefly(monkeypatch):
     msg = str(exc.value)
     assert "Temporarily unavailable" in msg and len(msg) < 260
     assert "base64" not in msg
+
+
+def test_disc_orientation_near_side():
+    import numpy as np
+    from starmap_collector import astro
+
+    # M31-like: tilt 77.7 deg, major axis PA 37.7, near side to the north west.
+    ra, dec = 10.68, 41.27
+    n = astro.disc_normal_from_inclination(ra, dec, 77.7, 37.7, 307.7)
+    los, east, north = astro.sky_basis_icrs(ra, dec)
+    assert abs(np.degrees(np.arccos(abs(n @ los))) - 77.7) < 1e-6
+    # A point on the disc towards the near side (projected PA 307.7) is closer to us.
+    near = np.radians(307.7)
+    sky = north * np.cos(near) + east * np.sin(near)
+    in_disc = sky - n * (sky @ n)
+    assert in_disc @ los < 0
+    far = astro.disc_normal_from_inclination(ra, dec, 77.7, 37.7, 127.7)
+    in_disc = sky - far * (sky @ far)
+    assert in_disc @ los > 0
+
+
+def test_magellanic_types_are_irregular():
+    from starmap_collector import astro
+
+    assert astro.hubble_to_kind("SBm") == astro.KIND_IRREGULAR
+    assert astro.hubble_to_kind("Sdm") == astro.KIND_SPIRAL
+    assert astro.hubble_to_kind("SBc") == astro.KIND_BARRED_SPIRAL

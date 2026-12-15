@@ -66,6 +66,12 @@ Extended objects (40 bytes per object):
 | colour temperature, K | n x u16 |
 | kind code, padding | 2n x u8 |
 
+The normal is the disc's spin axis for disc galaxies (measured for some famous
+galaxies, see `collector/starmap_collector/sources/dso_orientation.py`, otherwise
+estimated from the axis ratio).  For every other kind the viewer only uses it to
+find the major axis on the sky (normal x line of sight) and builds the object as an
+ellipsoid matching its catalogued shape from Earth.
+
 Kind codes: 0 elliptical, 1 lenticular, 2 spiral, 3 barred spiral,
 4 irregular, 5 galaxy (unknown type), 6 Milky Way (drawn volumetrically),
 10 open cluster, 11 globular cluster, 12 planetary nebula, 13 emission nebula,

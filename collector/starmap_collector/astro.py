@@ -131,6 +131,25 @@ def galaxy_normal_icrs(ra_deg, dec_deg, pa_deg, axis_ratio, seed):
     return n / np.linalg.norm(n, axis=-1, keepdims=True)
 
 
+def disc_normal_from_inclination(ra_deg, dec_deg, incl_deg, pa_deg, near_pa_deg=None, seed=0):
+    """Disc normal (ICRS) from a measured inclination and major axis position angle.
+
+    near_pa_deg is the position angle of the near half of the minor axis; without it
+    the tilt direction falls back to the seed, as in galaxy_normal_icrs.
+    """
+    los, east, north = sky_basis_icrs(ra_deg, dec_deg)
+    pa = np.radians(pa_deg)
+    i = np.radians(incl_deg)
+    minor = -north * np.sin(pa) + east * np.cos(pa)  # position angle pa + 90
+    if near_pa_deg is None:
+        sign = 1.0 if seed % 2 == 0 else -1.0
+    else:
+        # The half of the disc along +minor is tilted towards us when sign is +1.
+        sign = 1.0 if np.cos(np.radians(near_pa_deg) - (pa + np.pi / 2)) > 0 else -1.0
+    n = los * np.cos(i) + sign * minor * np.sin(i)
+    return n / np.linalg.norm(n)
+
+
 # Morphology / kind codes shared with the web renderer (see docs/tile-format.md).
 KIND_ELLIPTICAL = 0
 KIND_LENTICULAR = 1
@@ -157,6 +176,9 @@ def hubble_to_kind(hubble):
         return KIND_ELLIPTICAL
     if h.startswith(("S0", "SA0", "SB0", "SAB0", "E-S0")):
         return KIND_LENTICULAR
+    if h in ("Sm", "SAm", "SBm", "SABm"):
+        # Magellanic spirals (the Clouds among them): lopsided, clumpy, at most one arm.
+        return KIND_IRREGULAR
     if h.startswith(("SB", "SAB")):
         return KIND_BARRED_SPIRAL
     if h.startswith("S"):

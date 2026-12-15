@@ -80,6 +80,8 @@ async function main() {
     // Camera position split into float32 high + low parts (see tiles.splitHiLo).
     uCamHi: { value: new THREE.Vector3() },
     uCamLo: { value: new THREE.Vector3() },
+    // Most raymarch steps through a galaxy or nebula volume (volume.js).
+    volumeSteps: post.tier === 'high' ? 40 : 24,
   };
   const resize = () => {
     renderer.setSize(innerWidth, innerHeight);
