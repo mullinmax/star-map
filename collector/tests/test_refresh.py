@@ -9,13 +9,20 @@ from starmap_collector import sources
 from starmap_collector.build import build
 from starmap_collector.config import Config
 from starmap_collector.schema import Staging
-from starmap_collector.sources import gaia, gaia_hip
+from starmap_collector.sources import gaia, gaia_hip, gaia_mc
+
+
+def _fake_clouds(cfg, staging, sess):
+    staging.dir.mkdir(parents=True, exist_ok=True)
+    (staging.dir / gaia_mc.FILE).write_text('{"1": {"median": [0, 0], "cov": [[1, 0], [0, 1]], "stars": 9}}')
+    return {}
 
 
 @pytest.fixture(autouse=True)
-def _no_hip_xmatch(monkeypatch):
-    """These tests count Gaia band queries; the small cross-match fetch is tested elsewhere."""
+def _no_small_gaia_tables(monkeypatch):
+    """These tests count Gaia band queries; the small cross-match and Cloud fetches are tested elsewhere."""
     monkeypatch.setattr(gaia_hip, "fetch", lambda cfg, staging, sess: {})
+    monkeypatch.setattr(gaia_mc, "fetch", _fake_clouds)
 
 
 def _fake_raw(query: str) -> pd.DataFrame:

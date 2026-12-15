@@ -123,5 +123,9 @@ def apply(part: pd.DataFrame, xm: pd.DataFrame) -> pd.DataFrame:
         dist = part["dist_pc"].to_numpy(np.float64).copy()
         dist[idx] = new
         part["dist_pc"] = dist
+        if "plx_snr" in part.columns:
+            snr = part["plx_snr"].to_numpy(np.float64).copy()
+            snr[idx] = (rows["hip_plx"] / rows["hip_e_plx"]).to_numpy()[use_hip]
+            part["plx_snr"] = snr.astype(part["plx_snr"].dtype)
         part["absmag"] = absmag.astype(part["absmag"].dtype)
     return part

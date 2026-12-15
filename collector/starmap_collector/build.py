@@ -87,6 +87,48 @@ def _with_xyz(df: pd.DataFrame) -> pd.DataFrame:
     return df[np.isfinite(df["absmag"]) & np.all(np.isfinite(xyz), axis=1)]
 
 
+def place_stars(df: pd.DataFrame, min_snr: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split stars into those with a measured 3D position and those known by direction only.
+
+    Magellanic Cloud members go to their Cloud's measured distance.  A star whose own
+    parallax is below min_snr times its error, and that no other catalogue gives a
+    distance for, keeps only its direction and apparent brightness (the sky layer).
+    Rows without plx_snr (other catalogues, older staging) count as measured.
+    """
+    if "plx_snr" not in df.columns or len(df) == 0:
+        return df, df.iloc[:0]
+    from .sources import gaia_mc
+
+    df = df.copy()
+    cloud = df["cloud"].fillna(0).to_numpy(int) if "cloud" in df.columns else np.zeros(len(df), int)
+    vmag = df["vmag"].to_numpy(np.float64)
+    member = (cloud > 0) & np.isfinite(vmag)
+    if member.any():
+        d = gaia_mc.distance_pc(cloud[member])
+        dist = df["dist_pc"].to_numpy(np.float64).copy()
+        absmag = df["absmag"].to_numpy(np.float64).copy()
+        dist[member] = d
+        absmag[member] = vmag[member] - astro.distance_modulus(d)
+        df["dist_pc"] = dist
+        df["absmag"] = absmag.astype(np.float32)
+    snr = df["plx_snr"].to_numpy(np.float64)
+    sky = (snr < min_snr) & ~member & np.isfinite(vmag)
+    sky |= np.isnan(df["dist_pc"].to_numpy(np.float64)) & np.isfinite(vmag) & ~member
+    return df[~sky], df[sky]
+
+
+def _sky_xyz(df: pd.DataFrame) -> pd.DataFrame:
+    """Directions on the sky sphere, apparent magnitude in place of absolute; distance unknown."""
+    from .octree import SKY_RADIUS_PC
+
+    df = df.copy()
+    xyz = astro.radec_dist_to_gal_xyz(df["ra"].to_numpy(), df["dec"].to_numpy(), np.full(len(df), SKY_RADIUS_PC))
+    df["x"], df["y"], df["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
+    df["absmag"] = df["vmag"].astype(np.float32)
+    df["dist_pc"] = np.nan
+    return df
+
+
 def _big_parts(cfg, source: str, layer: str) -> list[Path]:
     st = Staging(cfg.staging_dir, source)
     if source == "gaia":
@@ -165,7 +207,7 @@ def _layer_streams(cfg, layer: str):
                 parts = (gaia_hip.apply(p, xm) for p in parts)
                 small = small.reset_index(drop=True)
                 official = official_pairs(small, xm)
-        yield from stream_dedup(small, parts, layer, keep=keep, official=official)
+        yield from stream_dedup(small, parts, layer, keep=keep, official=official, min_snr=cfg.min_parallax_snr)
     else:
         yield small
 
@@ -179,7 +221,7 @@ class LayerBuilder:
         self.index = index
         self.cap = cfg.node_capacity
         self.root_half = store.root_half
-        self.kind = tiles.KIND_STARS if layer == "stars" else tiles.KIND_EXTENDED
+        self.kind = tiles.KIND_EXTENDED if layer == "extended" else tiles.KIND_STARS
         self.planet_systems: set[str] = set()
 
     # ----------------------------------------------------------------- encode
@@ -205,7 +247,7 @@ class LayerBuilder:
         )
 
     def _object_rows(self, node_key: str, df: pd.DataFrame):
-        star = self.layer == "stars"
+        star = self.layer != "extended"
         cols = {
             "radius": df["radius_rsun"] if star else df["radius_pc"],
             "axis_ratio": None if star else df["axis_ratio"],
@@ -444,17 +486,29 @@ def build(cfg, force: bool = False) -> Path | None:
 
     systems = _write_planets(cfg, index)
     layers = {}
-    for layer in ("stars", "extended"):
-        store = BucketStore(cfg.work_dir / "buckets" / layer, LAYER_HALF_SIZE[layer], cfg.shard_max_objects)
-        n_in = 0
-        for df in _layer_streams(cfg, layer):
-            df = _with_xyz(df)
-            n_in += len(df)
-            store.add(df)
+    sky = BucketStore(cfg.work_dir / "buckets" / "sky", LAYER_HALF_SIZE["sky"], cfg.shard_max_objects)
+    n_sky = 0
+    for layer in ("stars", "extended", "sky"):
+        if layer == "sky":
+            store, n_in = sky, n_sky
+        else:
+            store = BucketStore(cfg.work_dir / "buckets" / layer, LAYER_HALF_SIZE[layer], cfg.shard_max_objects)
+            n_in = 0
+            for df in _layer_streams(cfg, layer):
+                if layer == "stars":
+                    df, direction_only = place_stars(df, cfg.min_parallax_snr)
+                    if len(direction_only):
+                        sky.add(_sky_xyz(direction_only))
+                        n_sky += len(direction_only)
+                df = _with_xyz(df)
+                n_in += len(df)
+                store.add(df)
         if store.dropped:
             log.warning("%s: %d objects outside the layer extent were dropped", layer, store.dropped)
         if n_in == 0:
-            log.warning("%s: no data", layer)
+            if layer != "sky":
+                log.warning("%s: no data", layer)
+            shutil.rmtree(store.root, ignore_errors=True)
             continue
         lb = LayerBuilder(cfg, layer, store, tmp, index)
         lb.planet_systems = systems

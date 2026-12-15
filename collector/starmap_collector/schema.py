@@ -25,6 +25,9 @@ STAR_COLUMNS = {
     "name": "string",  # best display name, may be empty
     "aliases": "string",  # '|' separated catalogue designations
     "system_id": "string",  # links to planets staging, empty if none
+    "vmag": "float32",  # apparent V, NaN if not staged (only needed when the distance is unknown)
+    "plx_snr": "float32",  # the source's own parallax over its error; NaN = not from a parallax survey
+    "cloud": "int8",  # Magellanic Cloud member: 1 LMC, 2 SMC, 0 none
 }
 
 EXTENDED_COLUMNS = {

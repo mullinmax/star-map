@@ -23,7 +23,7 @@ def _xm(rows):
 
 def test_config_adds_crossmatch_before_gaia(monkeypatch):
     monkeypatch.setenv("STARMAP_SOURCES", "solar,hyg,gaia")
-    assert Config().sources == ["solar", "hyg", "gaia_hip", "gaia"]
+    assert Config().sources == ["solar", "hyg", "gaia_hip", "gaia_mc", "gaia"]
     monkeypatch.setenv("STARMAP_SOURCES", "solar,hyg")
     assert Config().sources == ["solar", "hyg"]
 

@@ -8,6 +8,13 @@ run resumes where it stopped.
 Stars are fetched in whole-magnitude bands (G 3 to 12, 12 to 13, ...).  Raising
 STARMAP_GAIA_MAG_LIMIT only downloads the new, fainter bands; lowering it drops
 the bands past the limit.  Distances come from Bailer-Jones et al. (2021).
+
+Each staged star also keeps its own parallax over error and its apparent V, so
+the build can tell a measured distance from one that mostly reflects the
+Bailer-Jones galaxy model, and Magellanic Cloud members are labelled here with
+the published selection (see gaia_mc).  Bands staged by older versions lack
+those columns; they are fetched again chunk by chunk, and stay in use until
+each chunk is replaced.
 """
 
 from __future__ import annotations
@@ -22,6 +29,8 @@ import pyarrow.parquet as pq
 
 from .. import astro
 from ..net import Tap, TapTimeout
+from ..schema import Staging
+from . import gaia_mc
 
 log = logging.getLogger(__name__)
 
@@ -34,7 +43,7 @@ _COUNTS = [(6, 5e3), (8, 4.5e4), (10, 4e5), (12, 3e6), (13, 8e6), (15, 5e7), (17
 
 QUERY = """
 SELECT g.source_id, g.ra, g.dec, g.phot_g_mean_mag, g.bp_rp, g.parallax, g.parallax_over_error,
-       d.r_med_geo, d.r_med_photogeo, ap.teff_gspphot, ap.radius_gspphot
+       g.pmra, g.pmdec, d.r_med_geo, d.r_med_photogeo, ap.teff_gspphot, ap.radius_gspphot
 FROM gaiadr3.gaia_source AS g
 LEFT OUTER JOIN external.gaiaedr3_distance AS d ON d.source_id = g.source_id
 LEFT OUTER JOIN gaiadr3.astrophysical_parameters AS ap ON ap.source_id = g.source_id
@@ -62,12 +71,18 @@ def g_to_v(g, bp_rp):
     return v
 
 
-def normalise_chunk(df: pd.DataFrame) -> pd.DataFrame:
+# Staged chunk format: 2 adds vmag, plx_snr and cloud.
+STAGE_VERSION = 2
+
+
+def normalise_chunk(df: pd.DataFrame, clouds: dict | None = None) -> pd.DataFrame:
     dist = df["r_med_photogeo"].fillna(df["r_med_geo"])
     plx_ok = (df["parallax_over_error"] > 5) & (df["parallax"] > 0)
     dist = dist.fillna(pd.Series(np.where(plx_ok, 1000.0 / df["parallax"], np.nan), index=df.index))
     df = df.assign(dist_pc=dist)
-    df = df[np.isfinite(df["dist_pc"]) & (df["dist_pc"] > 0)]
+    # Stars without any distance are kept for the sky view (direction and brightness only).
+    df = df[np.isfinite(df["ra"]) & np.isfinite(df["dec"]) & np.isfinite(df["phot_g_mean_mag"])]
+    df = df[~(df["dist_pc"] <= 0)]
     v = g_to_v(df["phot_g_mean_mag"], df["bp_rp"])
     teff = df["teff_gspphot"].fillna(pd.Series(astro.bprp_to_teff(df["bp_rp"].fillna(0.82)), index=df.index))
     ids = df["source_id"].astype("int64").astype(str)
@@ -83,8 +98,20 @@ def normalise_chunk(df: pd.DataFrame) -> pd.DataFrame:
             "source_id": ids,
             "name": "Gaia DR3 " + ids,
             "aliases": "Gaia DR3 " + ids,
+            "vmag": v,
+            "plx_snr": df["parallax_over_error"],
+            "cloud": gaia_mc.classify(df, clouds),
         }
     )
+
+
+def part_version(path) -> int:
+    """Staged chunk format of a parquet part (1 = before plx_snr was kept)."""
+    try:
+        names = pq.ParquetFile(path).schema_arrow.names
+    except Exception:
+        return 0
+    return STAGE_VERSION if "plx_snr" in names else 1
 
 
 # Ask for everything an anonymous async job may return (the archive's own cap).
@@ -149,7 +176,7 @@ PROGRESSIVE = True
 
 
 def signature(cfg) -> str:
-    return f"{cfg.gaia_bright_limit:g}-{cfg.gaia_mag_limit:g}"
+    return f"{cfg.gaia_bright_limit:g}-{cfg.gaia_mag_limit:g}-s{STAGE_VERSION}"
 
 
 def _band_part(lo: float, hi: float, i: int) -> str:
@@ -289,27 +316,46 @@ def staged_parts(staging) -> list:
     return BandState(staging).complete_parts()
 
 
+def _outdated(staging, band: dict) -> list[int]:
+    """Chunks of a finished band staged in an older format."""
+    out = []
+    for i in range(band["chunks"]):
+        p = staging.part_path("stars", _band_part(band["lo"], band["hi"], i))
+        if p.exists() and part_version(p) < STAGE_VERSION:
+            out.append(i)
+    return out
+
+
 def fetch(cfg, staging, sess, on_band=None) -> dict:
+    clouds = gaia_mc.load(Staging(cfg.staging_dir, "gaia_mc"))
+    if clouds is None:
+        raise RuntimeError("Magellanic Cloud motions are not staged yet (gaia_mc); Gaia waits for them")
     tap = Tap(cfg.gaia_tap_url, sess, pause=cfg.gaia_pause)
     if cfg.gaia_user and cfg.gaia_password:
         if tap.login(cfg.gaia_user, cfg.gaia_password):
             log.info("gaia: signed in to the archive as %s", cfg.gaia_user)
     state = BandState(staging)
     todo = state.plan(cfg)
-    if not todo:
+    # Older finished bands first (they are the brighter ones), then any new bands.
+    upgrades = [b for b in state.bands if b["done"] and _outdated(staging, b)]
+    if not todo and not upgrades:
         log.info("gaia: G %g to %g already staged", cfg.gaia_bright_limit, cfg.gaia_mag_limit)
     total = 0
-    for band in todo:
+    for band in upgrades + todo:
         lo, hi, n = band["lo"], band["hi"], band["chunks"]
-        missing = [(i, a, b) for i, a, b in chunk_ranges(n) if not staging.has_part("stars", _band_part(lo, hi, i))]
-        log.info("gaia: band G %g to %g, %d of %d chunks to download", lo, hi, len(missing), n)
+        if band["done"]:
+            missing = [(i, a, b) for i, a, b in chunk_ranges(n) if i in set(_outdated(staging, band))]
+            log.info("gaia: band G %g to %g, refetching %d of %d chunks to keep parallax quality", lo, hi, len(missing), n)
+        else:
+            missing = [(i, a, b) for i, a, b in chunk_ranges(n) if not staging.has_part("stars", _band_part(lo, hi, i))]
+            log.info("gaia: band G %g to %g, %d of %d chunks to download", lo, hi, len(missing), n)
         done = n - len(missing)
         band_rows = expected_rows(hi) - (expected_rows(lo) if lo > _COUNTS[0][0] else 0.0)
 
         def one(chunk):
             i, a, b = chunk
             raw = fetch_range(tap, a, b, lo, hi, expect=band_rows / n)
-            return staging.write("stars", normalise_chunk(raw), part=_band_part(lo, hi, i))
+            return staging.write("stars", normalise_chunk(raw, clouds), part=_band_part(lo, hi, i))
 
         pool = ThreadPoolExecutor(max_workers=max(1, cfg.gaia_parallel))
         try:

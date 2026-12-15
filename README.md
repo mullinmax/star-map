@@ -101,11 +101,35 @@ Gaia is the backbone for stars; HYG names and exoplanet systems are merged into
 the matching Gaia rows. OpenNGC is preferred over GLADE+ for galaxies.
 Positions are compared at the Gaia epoch (HYG is propagated by proper motion).
 
+### Only measured depth in 3D
+
+A star is placed in 3D only when a distance has actually been measured for it:
+its own parallax is at least `STARMAP_MIN_PARALLAX_SNR` (default 5) times its
+error, or another catalogue (Hipparcos, Gliese, the exoplanet archive) gives
+one. Below that, the Bailer-Jones distance mostly reflects their Milky Way
+model rather than the star, so the star goes to a separate `sky` layer that
+keeps only its direction and apparent brightness. The viewer draws that layer
+only in Sky from here and the From Earth view, never while flying.
+
+Magellanic Cloud stars are the exception the Bailer-Jones model gets most
+wrong (it assumes every star is in the Milky Way, which made a spike of stars
+pointing at the Clouds). Members are picked with the published selection of
+Gaia Collaboration, Luri et al. (2021, A&A 649, A7): a cone around each Cloud,
+parallax consistent with zero, and proper motion within the 99% region of the
+Cloud's own motion, measured from a random subsample (`gaia_mc`, fetched
+automatically). Members are placed at the Clouds' eclipsing binary distances:
+LMC 49.59 kpc (Pietrzynski et al. 2019), SMC 62.44 kpc (Graczyk et al. 2020).
+
+Gaia bands staged by earlier versions lack the parallax quality, so they are
+fetched again one chunk at a time; each old chunk stays in use until its
+replacement arrives.
+
 ## Configuration (collector)
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PUID` / `PGID` | `555` | User and group that own the data. The container starts as root, chowns `/data` to them, then drops privileges. Set to your host user's ids when bind mounting a folder |
+| `STARMAP_MIN_PARALLAX_SNR` | `5` | Parallax over error needed to place a star in 3D; below it the star is shown in views from Earth only |
 | `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
 | `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
 | `STARMAP_GAIA_CHUNKS` | auto | Sky chunks (async TAP jobs) per magnitude band |

@@ -208,8 +208,36 @@ def _take_measured_v(part: pd.DataFrame, ip: np.ndarray, small: pd.DataFrame, is
     part.iloc[ip, part.columns.get_loc("absmag")] = new
 
 
+def _inherit_distance(part: pd.DataFrame, ip: np.ndarray, small: pd.DataFrame, isml: np.ndarray, min_snr: float) -> None:
+    """A Gaia star whose own parallax is too poor takes the distance of the catalogue it matched (in place).
+
+    Gliese and the exoplanet hosts carry distances measured by other surveys.
+    """
+    if "plx_snr" not in part.columns or len(ip) == 0:
+        return
+    snr = part["plx_snr"].to_numpy(np.float64)[ip]
+    cloud = part["cloud"].to_numpy()[ip] if "cloud" in part.columns else np.zeros(len(ip))
+    d = small["dist_pc"].to_numpy(np.float64)[isml]
+    take = (snr < min_snr) & (cloud == 0) & np.isfinite(d) & (d > 1e-3)
+    if not take.any():
+        return
+    rows = ip[take]
+    vmag = part["vmag"].to_numpy(np.float64)[rows]
+    v_small = _app_mag(small)[isml[take]]
+    v = np.where(np.isfinite(vmag), vmag, v_small)
+    cols = part.columns
+    part.iloc[rows, cols.get_loc("dist_pc")] = d[take]
+    part.iloc[rows, cols.get_loc("absmag")] = (v - astro.distance_modulus(d[take])).astype(part["absmag"].dtype)
+    part.iloc[rows, cols.get_loc("plx_snr")] = np.float32(np.nan)  # distance from another catalogue
+
+
 def stream_dedup(
-    small: pd.DataFrame, parts: Iterable[pd.DataFrame], layer: str, keep: str, official: pd.Series | None = None
+    small: pd.DataFrame,
+    parts: Iterable[pd.DataFrame],
+    layer: str,
+    keep: str,
+    official: pd.Series | None = None,
+    min_snr: float = 5.0,
 ) -> Iterator[pd.DataFrame]:
     """Deduplicate a streamed big catalogue against an in-memory small one.
 
@@ -261,6 +289,8 @@ def stream_dedup(
         ip = np.concatenate([ip_id, ip])
         isml = np.concatenate([isml_id, isml])
         if keep == "stream":
+            if layer == "stars":
+                _inherit_distance(part, ip[len(ip_id):], small, isml[len(ip_id):], min_snr)
             _merge_into(part, ip, small, isml, layer)
             if len(ip_id):
                 _take_measured_v(part, ip_id, small, isml_id)

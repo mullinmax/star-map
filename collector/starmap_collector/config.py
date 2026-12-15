@@ -61,6 +61,10 @@ class Config:
         default_factory=lambda: _env("STARMAP_GLADE_URL", "https://glade.elte.hu/GLADE+.txt")
     )
 
+    # A star is placed in 3D only when its own parallax is at least this many times its
+    # error (about 20% distance error at 5).  Fainter measurements go to the sky view only.
+    min_parallax_snr: float = field(default_factory=lambda: float(_env("STARMAP_MIN_PARALLAX_SNR", "5")))
+
     # Octree: objects kept per node, and target objects per SQLite shard.
     node_capacity: int = field(default_factory=lambda: int(_env("STARMAP_NODE_CAPACITY", "8192")))
     shard_max_objects: int = field(default_factory=lambda: int(_env("STARMAP_SHARD_MAX", "2000000")))
@@ -68,10 +72,12 @@ class Config:
     keep_builds: int = field(default_factory=lambda: int(_env("STARMAP_KEEP_BUILDS", "2")))
 
     def __post_init__(self) -> None:
-        # Gaia's official Hipparcos cross-match is small and always goes with Gaia.
-        # It is fetched first, since the first full Gaia download can take days.
-        if "gaia" in self.sources and "gaia_hip" not in self.sources:
-            self.sources.insert(self.sources.index("gaia"), "gaia_hip")
+        # Gaia's official Hipparcos cross-match and the Magellanic Cloud motions are small
+        # and always go with Gaia.  They are fetched first: the Gaia download needs the
+        # Cloud motions to label members, and the first full download can take days.
+        for extra in ("gaia_hip", "gaia_mc"):
+            if "gaia" in self.sources and extra not in self.sources:
+                self.sources.insert(self.sources.index("gaia"), extra)
 
     @property
     def staging_dir(self) -> Path:
