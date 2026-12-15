@@ -104,16 +104,16 @@ export class FlightControls {
       }
       let yaw, pitch;
       const orbit = !p.touch && !!this.target && !!(e.buttons & 2);
-      // Touch drags move the sky with the finger; the mouse keeps its old speed.
-      if (p.touch) {
-        // A finger grabs the sky: what is under it stays under it.
-        const k = this._radPerPixel();
-        yaw = dx * k;
-        pitch = dy * k;
-      } else {
+      if (orbit) {
+        // Right drag swings the camera around the selection, so it too follows the hand.
         const k = 0.0035 * (this.camera.fov / 60);
         yaw = -dx * k;
         pitch = -dy * k;
+      } else {
+        // Finger or mouse grabs the sky like a map: what is under it stays under it.
+        const k = this._radPerPixel();
+        yaw = dx * k;
+        pitch = dy * k;
       }
       if (orbit) this.orbit(yaw, pitch);
       else this.look(yaw, pitch);

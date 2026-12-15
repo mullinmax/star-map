@@ -340,3 +340,18 @@ test('gyro mode: pinch zooms about the centre, onFrame runs every update', () =>
   assert.ok(c.quat.equals(q0), "view did not move");
   assert.equal(frames, 1);
 });
+
+test('a left mouse drag grabs the sky like a map, the same way a finger does', () => {
+  const turn = (type) => {
+    const t = mk({ type });
+    const f0 = fwd(t.c);
+    t.ev('pointerdown', 1, 200, 400, { button: 0, buttons: 1 });
+    for (let i = 1; i <= 10; i++) t.ev('pointermove', 1, 200 + i * 10, 400, { buttons: 1 });
+    // Sideways component of the new view direction, in the starting camera frame.
+    return { x: fwd(t.c).x - f0.x, angle: deg(f0.angleTo(fwd(t.c))) };
+  };
+  const mouse = turn('mouse'), touch = turn('touch');
+  assert.ok(mouse.x < 0, 'dragging right pulls the sky right, so the view turns left');
+  assert.ok(Math.sign(mouse.x) === Math.sign(touch.x), 'same direction as touch');
+  assert.ok(Math.abs(mouse.angle - touch.angle) < 1.5, `same speed as touch: ${mouse.angle} vs ${touch.angle}`);
+});
