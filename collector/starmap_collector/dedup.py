@@ -1,8 +1,9 @@
 """Cross catalogue deduplication by sky position.
 
-Distances to one object disagree a lot between catalogues (10%+), so matching
-is done on the sky (angular separation) with loose checks on distance and
-apparent brightness.  Small catalogues are merged in memory; the big one
+Sky positions are measured far more precisely than distances, which disagree a
+lot between catalogues (10%+, and far more for faint stars).  So Gaia and HYG
+stars are paired by Gaia's official Hipparcos cross-match first, then by
+angular separation with a check on apparent brightness, never on distance.  Small catalogues are merged in memory; the big one
 (Gaia, GLADE+) is streamed part by part against a KD-tree of the small ones.
 """
 
@@ -155,31 +156,126 @@ def merge_small(frames: list[pd.DataFrame], layer: str) -> pd.DataFrame:
     return master if master is not None else pd.DataFrame()
 
 
+_HIP_ALIAS = r"(?:^|\|)(HIP \d+)(?:\||$)"
+
+
+def official_pairs(small: pd.DataFrame, xm: pd.DataFrame) -> pd.Series:
+    """Map Gaia source_id (as text) to the index of the small row with the same HIP number."""
+    hips = hip_ids(small.reset_index(drop=True))
+    hips = hips[hips != ""]
+    by_hip = pd.Series(hips.index, index=hips.to_numpy())
+    by_hip = by_hip[~by_hip.index.duplicated()]
+    key = "HIP " + xm["hip"].astype("int64").astype(str)
+    j = key.map(by_hip)
+    ok = j.notna().to_numpy()
+    out = pd.Series(j[ok].astype(int).to_numpy(), index=xm["source_id"].astype("int64").astype(str).to_numpy()[ok])
+    return out[~out.index.duplicated()]
+
+
+def hip_ids(df: pd.DataFrame) -> pd.Series:
+    """The 'HIP n' designation in each row's aliases, or '' where there is none."""
+    if len(df) == 0:
+        return pd.Series("", index=df.index, dtype=object)
+    return df["aliases"].astype(str).str.extract(_HIP_ALIAS, expand=False).fillna("")
+
+
+def _match_by_id(official: pd.Series | None, part: pd.DataFrame, consumed: np.ndarray):
+    """Official cross-match: pair streamed rows with small rows by a published id table.
+
+    ``official`` maps a streamed row's source_id to a small row index.
+    """
+    if official is None or len(official) == 0:
+        return np.empty(0, int), np.empty(0, int)
+    j = part["source_id"].astype(str).map(official).to_numpy(dtype=np.float64)
+    ip = np.nonzero(np.isfinite(j))[0]
+    isml = j[ip].astype(int)
+    keep = ~consumed[isml]
+    ip, isml = ip[keep], isml[keep]
+    _, first = np.unique(isml, return_index=True)
+    return ip[first], isml[first]
+
+
+def _take_measured_v(part: pd.DataFrame, ip: np.ndarray, small: pd.DataFrame, isml: np.ndarray) -> None:
+    """Use HYG's directly measured V magnitude instead of one converted from Gaia G (in place)."""
+    from_hyg = small["source"].to_numpy(dtype=object)[isml] == "hyg"
+    ip, isml = ip[from_hyg], isml[from_hyg]
+    if len(ip) == 0:
+        return
+    v = _app_mag(small)[isml]
+    absmag = v - astro.distance_modulus(part["dist_pc"].to_numpy()[ip])
+    cur = part["absmag"].to_numpy()[ip]
+    new = np.where(np.isfinite(absmag), absmag, cur).astype(part["absmag"].dtype)
+    part.iloc[ip, part.columns.get_loc("absmag")] = new
+
+
+def _inherit_distance(part: pd.DataFrame, ip: np.ndarray, small: pd.DataFrame, isml: np.ndarray, min_snr: float) -> None:
+    """A Gaia star whose own parallax is too poor takes the distance of the catalogue it matched (in place).
+
+    Gliese and the exoplanet hosts carry distances measured by other surveys.
+    """
+    if "plx_snr" not in part.columns or len(ip) == 0:
+        return
+    snr = part["plx_snr"].to_numpy(np.float64)[ip]
+    cloud = part["cloud"].to_numpy()[ip] if "cloud" in part.columns else np.zeros(len(ip))
+    d = small["dist_pc"].to_numpy(np.float64)[isml]
+    take = (snr < min_snr) & (cloud == 0) & np.isfinite(d) & (d > 1e-3)
+    if not take.any():
+        return
+    rows = ip[take]
+    vmag = part["vmag"].to_numpy(np.float64)[rows]
+    v_small = _app_mag(small)[isml[take]]
+    v = np.where(np.isfinite(vmag), vmag, v_small)
+    cols = part.columns
+    part.iloc[rows, cols.get_loc("dist_pc")] = d[take]
+    part.iloc[rows, cols.get_loc("absmag")] = (v - astro.distance_modulus(d[take])).astype(part["absmag"].dtype)
+    part.iloc[rows, cols.get_loc("plx_snr")] = np.float32(np.nan)  # distance from another catalogue
+
+
 def stream_dedup(
-    small: pd.DataFrame, parts: Iterable[pd.DataFrame], layer: str, keep: str
+    small: pd.DataFrame,
+    parts: Iterable[pd.DataFrame],
+    layer: str,
+    keep: str,
+    official: pd.Series | None = None,
+    min_snr: float = 5.0,
 ) -> Iterator[pd.DataFrame]:
     """Deduplicate a streamed big catalogue against an in-memory small one.
 
     keep="stream": the streamed row survives and inherits names (Gaia beats HYG).
     keep="small": the small catalogue's row survives (OpenNGC beats GLADE+).
     Yields deduplicated frames; the surviving small rows are yielded last.
+
+    ``official`` (stars) maps Gaia source_ids to small row indices, from Gaia's
+    published Hipparcos cross-match.  Those pairs are taken as given, and those
+    small rows are never paired by position with another Gaia source.  The rest
+    are paired by sky position and brightness only: distance is the least
+    certain measurement, so it is not used.
     """
     small = small.reset_index(drop=True)
     consumed = np.zeros(len(small), bool)
     arcsec = STAR_MATCH_ARCSEC if layer == "stars" else EXTENDED_MATCH_ARCSEC
     small_unit = _unit(small) if len(small) else np.empty((0, 3))
     tree = cKDTree(small_unit) if len(small) else None
+    no_position = np.zeros(len(small), bool)
+    if official is not None and len(official):
+        no_position[official.to_numpy(dtype=int)] = True
+    by_id = 0
     for part in parts:
         part = part.reset_index(drop=True)
         if tree is None or len(part) == 0:
             yield part
             continue
+        ip_id, isml_id = _match_by_id(official, part, consumed)
+        consumed[isml_id] = True
+        by_id += len(ip_id)
         dist, isml = tree.query(_unit(part), k=1, distance_upper_bound=_chord(arcsec))
+        dist[ip_id] = np.inf
         ip = np.nonzero(np.isfinite(dist))[0]
         isml, dist = isml[ip], dist[ip]
         if layer == "stars":
-            ok = _compatible(small, isml, part, ip, max_dlogd=0.25, max_dmag=1.5)
+            ok = _compatible(small, isml, part, ip, max_dlogd=np.inf, max_dmag=1.5)
             ok &= small["dist_pc"].to_numpy()[isml] > 1e-3
+            ok &= ~no_position[isml]
         else:
             ok = _compatible(small, isml, part, ip, max_dlogd=0.35, max_dmag=2.5)
         ok &= ~consumed[isml]
@@ -190,13 +286,22 @@ def stream_dedup(
         first[1:] = isml[1:] != isml[:-1]
         ip, isml = ip[first], isml[first]
         consumed[isml] = True
+        ip = np.concatenate([ip_id, ip])
+        isml = np.concatenate([isml_id, isml])
         if keep == "stream":
+            if layer == "stars":
+                _inherit_distance(part, ip[len(ip_id):], small, isml[len(ip_id):], min_snr)
             _merge_into(part, ip, small, isml, layer)
+            if len(ip_id):
+                _take_measured_v(part, ip_id, small, isml_id)
             yield part
         else:
             _merge_into(small, isml, part, ip, layer)
             yield part.drop(index=ip)
-    log.info("stream dedup (%s): %d of %d small catalogue rows matched", layer, consumed.sum(), len(small))
+    log.info(
+        "stream dedup (%s): %d of %d small catalogue rows matched, %d by official cross-match",
+        layer, consumed.sum(), len(small), by_id,
+    )
     if keep == "stream":
         yield small[~consumed]
     else:

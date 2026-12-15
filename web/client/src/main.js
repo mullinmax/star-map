@@ -118,6 +118,18 @@ async function main() {
     });
   }
 
+  // Stars whose distance nobody has measured: only their direction and brightness are
+  // known, so they are drawn only when looking out from Earth (Sky from here, From Earth).
+  // Their tiles hold directions on a 10 pc sphere with apparent magnitudes, which the
+  // star shader then draws exactly as seen from the Sun.
+  if (meta.layers.sky) {
+    layers.sky = new LayerLOD({
+      name: 'sky', meta: meta.layers.sky, fetcher, scene, buildMesh: buildStarMesh, shared,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET / 2,
+    });
+  }
+  const fromEarth = () => !!(observer || earthView);
+
   // Fill the browser cache around home in the background whenever the viewer is idle.
   const prefetcher = new Prefetcher({ fetcher, cache, meta });
 
@@ -149,6 +161,12 @@ async function main() {
   let selected = null;
   async function select(obj, fly = false) {
     selected = obj;
+    if (obj.layer === 'sky') {
+      // Direction only: there is nowhere to fly to or orbit around.
+      ui.showObject(obj, { group: groups.noteFor(obj), kindLabel: 'Star, distance not measured' });
+      controls.target = null;
+      return;
+    }
     ui.showObject(obj, {
       group: groups.noteFor(obj),
       kindLabel: obj.layer === 'extended' ? KIND_LABEL[obj.kind] || 'Deep sky object' : 'Star',
@@ -505,7 +523,7 @@ async function main() {
     let best = null;
     let bestScore = Infinity;
     for (const [name, lod] of Object.entries(layers)) {
-      const limit = name === 'stars' ? Math.min(shared.uLoadLimit.value + shared.uZoomBoost.value, shared.uStarMagLimit.value + 3) : shared.uExtMagLimit.value;
+      const limit = name !== 'extended' ? Math.min(shared.uLoadLimit.value + shared.uZoomBoost.value, shared.uStarMagLimit.value + 3) : shared.uExtMagLimit.value;
       for (const o of lod.visibleObjects(cam)) {
         const cw = m[3] * o.x + m[7] * o.y + m[11] * o.z + m[15];
         if (cw <= 0) continue;
@@ -594,7 +612,10 @@ async function main() {
         return viewFrustum.intersectsBox(cullBox);
       };
     }
-    for (const lod of Object.values(layers)) lod.update(cam, now, cull);
+    for (const [name, lod] of Object.entries(layers)) {
+      if (name === 'sky' && !fromEarth()) lod.hide();
+      else lod.update(cam, now, cull);
+    }
     if (!layers.stars?.pending && !layers.extended?.pending) prefetcher.tick();
     milkyWay.update(cam, camera);
     if (ground.visible) ground.update(camera);

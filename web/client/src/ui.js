@@ -390,6 +390,9 @@ function statCell(ic, text, caption) {
   const value = m ? `${escapeHtml(m[1])}<i>${escapeHtml(m[2])}</i>` : escapeHtml(text);
   return `<div class="stat-cell">${icon(ic)}<b>${value}</b><small>${caption}</small></div>`;
 }
+const SKY_ONLY_NOTE =
+  "Its parallax was not measured precisely enough to tell how far away it is, so we know where it is in the sky but not its depth. It is shown only in views from Earth.";
+
 function infoCard({ kind, name, type, stats, aliases = [], planets = '', note = null, catalogue = '' }) {
   const [ic, tone] = KIND_STYLE[kind] || KIND_STYLE.star;
   return (
@@ -600,9 +603,11 @@ export function setupUI() {
     showObject(obj, extra = {}) {
       const el = $('info');
       if (!obj) return sheets.get('info').close(true);
-      const isStar = obj.layer === 'stars';
-      const stats = [statCell('distance', formatDistance(extra.distSun), 'from Sun')];
-      if (obj.absmag != null) stats.push(statCell('magnitude', obj.absmag.toFixed(2).replace('-', '−'), 'magnitude'));
+      const skyOnly = obj.layer === 'sky';
+      const isStar = obj.layer === 'stars' || skyOnly;
+      const stats = [statCell('distance', skyOnly ? 'Unknown' : formatDistance(extra.distSun), skyOnly ? 'not measured' : 'from Sun')];
+      // Sky-only stars carry their brightness as seen from Earth (apparent magnitude).
+      if (obj.absmag != null) stats.push(statCell('magnitude', obj.absmag.toFixed(2).replace('-', '−'), skyOnly ? 'as seen from Earth' : 'magnitude'));
       if (obj.teff) stats.push(statCell('temperature', `${Math.round(obj.teff).toLocaleString('en-US')} K`, isStar ? 'temperature' : 'colour'));
       if (obj.radius && isStar) stats.push(statCell('radius', `${obj.radius.toFixed(2)} R☉`, 'radius'));
       if (obj.radius && obj.layer === 'extended') stats.push(statCell('radius', formatDistance(obj.radius), 'radius'));
@@ -616,10 +621,11 @@ export function setupUI() {
         stats,
         aliases: (obj.aliases || []).filter((a) => a !== obj.name).slice(0, 8),
         planets,
-        note: extra.group,
+        note: extra.group || (skyOnly ? { group: 'Distance not measured', note: SKY_ONLY_NOTE } : null),
         catalogue: `${obj.source} ${obj.source_id}`,
       });
-      $('fly-btn').addEventListener('click', extra.onFly);
+      if (skyOnly) $('fly-btn').hidden = true;
+      else $('fly-btn').addEventListener('click', extra.onFly);
       panels.open('info');
     },
     // A group member that is not in the catalogue (a pulsar or black hole, say).

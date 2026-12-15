@@ -16,7 +16,11 @@ import numpy as np
 LAYER_HALF_SIZE = {
     "stars": float(2**17),  # 131 kpc: the Milky Way and its satellites
     "extended": float(2**34),  # 17 Gpc: the observable universe
+    # Stars with no measured distance: directions on a sphere of SKY_RADIUS_PC around the Sun,
+    # with apparent magnitude in place of absolute (at 10 pc the two are equal).
+    "sky": 16.0,
 }
+SKY_RADIUS_PC = 10.0
 MAX_DEPTH = 40
 
 

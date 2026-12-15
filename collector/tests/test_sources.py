@@ -19,8 +19,10 @@ def test_gaia_chunking_and_normalise():
          "teff_gspphot": [np.nan, 6000.0, 4500.0], "radius_gspphot": [1.0, np.nan, 0.7]}
     )
     out = gaia.normalise_chunk(raw)
-    assert list(out["source_id"]) == ["1", "3"]  # star 2 has no usable distance
-    assert np.allclose(out["dist_pc"], [99.0, 210.0])
+    assert list(out["source_id"]) == ["1", "2", "3"]  # star 2 has no distance: kept for the sky view
+    assert np.allclose(out["dist_pc"], [99.0, np.nan, 210.0], equal_nan=True)
+    assert np.isnan(out["absmag"].iloc[1]) and np.isfinite(out["vmag"]).all()
+    assert list(out["plx_snr"]) == [50.0, 1.0, 20.0] and list(out["cloud"]) == [0, 0, 0]
     assert out["name"].iloc[0] == "Gaia DR3 1"
 
 

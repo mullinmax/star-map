@@ -10,6 +10,8 @@ SOURCE_MODULES = {
     "openngc": "openngc",
     "exoplanets": "exoplanets",
     "gaia": "gaia",
+    "gaia_hip": "gaia_hip",
+    "gaia_mc": "gaia_mc",
     "glade": "glade",
 }
 

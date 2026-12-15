@@ -53,6 +53,7 @@ export class Prefetcher {
     // Deep sky tiles look much fainter per object than stars at the same priority; offset them.
     this.offset = { stars: 0, extended: -6.5 };
     for (const [layer, m] of Object.entries(meta.layers)) {
+      if (!(layer in this.offset)) continue; // the sky-only layer is fetched when it is used
       this._push(layer, 'r', m.root_hash, m.root_min_absmag ?? -30, m.root_half);
       this.halves = { ...(this.halves || {}), [layer]: m.root_half };
     }

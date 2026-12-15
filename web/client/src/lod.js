@@ -119,6 +119,17 @@ export class LayerLOD {
     });
   }
 
+  // Hide every tile without loading or evicting anything (the layer is off for now).
+  hide() {
+    for (const n of this.nodes.values()) {
+      if (n.mesh) n.mesh.visible = false;
+      n.fade = 0;
+    }
+    this.visiblePoints = 0;
+    this.visibleNodes = 0;
+    this.pending = 0;
+  }
+
   _nearestIn(node, cam, best) {
     const p = node.tile.positions;
     const cx = -cam[0], cy = -cam[1], cz = -cam[2];
