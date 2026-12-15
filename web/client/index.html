@@ -19,6 +19,7 @@
         <button id="hud" class="chip" type="button" aria-expanded="false" aria-controls="hud-pop" aria-label="Where you are. Open details" data-tip="Details">
           <span class="stat" data-icon="sun"><b id="hud-pos">0 AU</b></span>
           <span class="stat" data-icon="speed"><b id="hud-speed">0 AU/s</b></span>
+          <span class="stat" id="hud-stars" data-icon="star"><b>0</b></span>
           <span class="stat near" id="hud-near" data-icon="locate" hidden><b></b></span>
           <span id="hud-busy" class="spin" role="img" aria-label="Loading stars" hidden></span>
         </button>
@@ -27,7 +28,7 @@
           <button id="date-chip-clear" type="button" data-icon="close" aria-label="Back to now" data-tip="Back to now"></button>
         </span>
       </div>
-      <div id="scale" data-tip="Length of the bar at the selected object, or at the nearest one">
+      <div id="scale" data-tip="Length of the bar at the selected object, or at the nearest one. Angle on the sky when zooming like a telescope">
         <div id="scale-label"></div>
         <div id="scale-bar"></div>
         <div id="scale-ref"></div>

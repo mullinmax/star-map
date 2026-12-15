@@ -41,6 +41,24 @@ export function niceLength(targetPc) {
   return { pc: nice * unit[1], label: `${Number(nice.toPrecision(3)).toLocaleString()} ${unit[0]}` };
 }
 
+// Angles: degrees, then arc minutes and arc seconds, as on a star chart.
+export function formatAngle(deg) {
+  const fmt = (v) => Number(v.toPrecision(2)).toLocaleString('en-US');
+  if (deg >= 1) return `${fmt(deg)}°`;
+  if (deg >= 1 / 60) return `${fmt(deg * 60)}′`;
+  return `${fmt(deg * 3600)}″`;
+}
+
+// A round angle (1, 2, 5, 10, 15, 30 in degrees, arc minutes or arc seconds) close to `targetDeg`.
+export function niceAngle(targetDeg) {
+  const [unit, sym] = targetDeg >= 1 ? [1, '°'] : targetDeg >= 1 / 60 ? [1 / 60, '′'] : [1 / 3600, '″'];
+  const v = targetDeg / unit;
+  let nice = 1;
+  for (const s of [1, 2, 5, 10, 15, 30, 45, 90]) if (s <= v) nice = s;
+  if (v < 1) nice = Number(v.toPrecision(1));
+  return { deg: nice * unit, label: `${nice}${sym}` };
+}
+
 export function formatBytes(b) {
   if (b < 1024) return `${b} B`;
   if (b < 1048576) return `${(b / 1024).toFixed(1)} KB`;
@@ -539,8 +557,18 @@ export function setupUI() {
     onSearchPick: null,
     onInfoClose: null, // the object card was closed by the user
     onHelp: null, // set by the gesture coach to take over the Help button
-    scale(depthPc, fovDeg, refName) {
+    scale(depthPc, fovDeg, refName, angular = false) {
       const pxPerRad = innerHeight / 2 / Math.tan((fovDeg * Math.PI) / 360);
+      if (angular) {
+        // Standing still and zooming like a telescope: a length means nothing, so the
+        // bar measures an arc on the sky and the caption gives the field of view.
+        const degPerPx = 180 / Math.PI / pxPerRad;
+        const n = niceAngle(degPerPx * Math.min(mqShort.matches ? 90 : 140, innerWidth * 0.26));
+        $('scale-bar').style.width = `${(n.deg / degPerPx).toFixed(0)}px`;
+        setText($('scale-label'), n.label);
+        setText($('scale-ref'), `${formatAngle(fovDeg)} field of view`);
+        return;
+      }
       const pcPerPx = depthPc / pxPerRad;
       if (!Number.isFinite(pcPerPx) || pcPerPx <= 0) return;
       // A shorter bar on narrow screens, so it fits between the on-canvas controls.
@@ -559,10 +587,13 @@ export function setupUI() {
     hud(h) {
       setText($('hud-pos'), h.position);
       setText($('hud-speed'), h.speed);
+      // Standing still (sky view, From Earth) the speed says nothing: hide it.
+      $('hud-speed').parentElement.hidden = !!h.still;
+      setText($('hud-stars').querySelector('b'), h.onScreen.toLocaleString('en-US'));
       $('hud-near').hidden = !h.system;
       if (h.system) setText($('hud-near').querySelector('b'), h.system);
       $('hud-busy').hidden = !h.loading;
-      hudBtn.dataset.tip = `${h.position} from the Sun, moving ${h.speed}`;
+      hudBtn.dataset.tip = `${h.position} from the Sun${h.still ? '' : `, moving ${h.speed}`}, ${h.onScreen.toLocaleString('en-US')} stars on screen`;
       lastHud = h;
       if (!pop.hidden) fillPop(h);
     },
