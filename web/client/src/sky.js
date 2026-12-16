@@ -54,6 +54,7 @@ export function earthPosition(sun, ms) {
 const fragmentShader = /* glsl */ `
 ${COMMON}
 uniform vec3 uZenith;
+uniform vec3 uNorth;
 uniform mat3 uCamRot;
 uniform float uTanHalfFov;
 uniform float uAspect;
@@ -62,8 +63,9 @@ void main() {
   vec3 rd = normalize(uCamRot * vec3(vNdc.x * uTanHalfFov * uAspect, vNdc.y * uTanHalfFov, -1.0));
   float alt = dot(rd, uZenith);
   // A dark site: distant hills as a silhouette (seamless around the compass), no lights.
-  vec3 e1 = normalize(cross(uZenith, abs(uZenith.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
-  vec2 az = normalize(vec2(dot(rd, e1), dot(rd, cross(uZenith, e1))) + 1e-6);
+  // Azimuth is measured from local north, so the hills stay put on the compass while
+  // the sky turns overhead with the date and time.
+  vec2 az = normalize(vec2(dot(rd, uNorth), dot(rd, cross(uNorth, uZenith))) + 1e-6);
   float ridge = 0.004 + 0.02 * vnoise(az * 2.6 + 5.0) + 0.008 * vnoise(az * 9.0 + 1.7);
   if (alt >= ridge) {
     // Airglow: a faint green grey band hugging the horizon, with a touch of the
@@ -86,6 +88,7 @@ export function createGround() {
   const mat = new THREE.ShaderMaterial({
     uniforms: {
       uZenith: { value: new THREE.Vector3(0, 0, 1) },
+      uNorth: { value: new THREE.Vector3(1, 0, 0) },
       uCamRot: { value: new THREE.Matrix3() },
       uTanHalfFov: { value: 1 },
       uAspect: { value: 1 },

@@ -15,6 +15,7 @@ import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, observerFrame } from './sky.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
 import { setupNav } from './nav.js';
+import { azAlt, quatFromAzAlt } from './gyro.js';
 import { createPost } from './post.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
@@ -214,20 +215,24 @@ async function main() {
   scene.add(ground);
   let observer = null; // {lat, lon, pos}
   const skyBtn = document.getElementById('sky-btn');
-  function placeObserver() {
+  // keepView: the date changed while standing here, so keep facing the same compass
+  // direction and height above the horizon (the ground does not move, the sky does).
+  function placeObserver(keepView = false) {
     if (!observer) return;
-    const { zenith, north } = observerFrame(observer.lat, observer.lon, simTime);
+    const view = keepView && observer.frame ? azAlt(controls.quat, observer.frame) : { az: 180, alt: 25 };
+    const frame = observerFrame(observer.lat, observer.lon, simTime);
+    const { zenith, north } = frame;
+    observer.frame = frame;
     observer.pos = earthPosition(observer.sun, simTime);
-    const dir = north.clone().negate().multiplyScalar(Math.cos(25 * Math.PI / 180)).addScaledVector(zenith, Math.sin(25 * Math.PI / 180));
-    const m = new THREE.Matrix4().lookAt(new THREE.Vector3(), dir, zenith);
     controls.flight = null;
     controls.target = null;
     controls.position = [...observer.pos];
-    controls.quat.setFromRotationMatrix(m);
+    quatFromAzAlt(view.az, view.alt, frame, controls.quat);
     controls.zoomDist = 2e-8;
     controls.fovZoom = true;
     controls.upAxis = zenith.clone();
     ground.material.uniforms.uZenith.value.copy(zenith);
+    ground.material.uniforms.uNorth.value.copy(north);
     ground.visible = true;
     skyBtn.classList.add('active');
   }
@@ -328,7 +333,7 @@ async function main() {
 
   ui.onDateChange = () => {
     simTime = ui.simTime();
-    placeObserver();
+    placeObserver(true);
   };
 
   // Stars on screen (for the HUD).

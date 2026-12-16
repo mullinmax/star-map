@@ -108,3 +108,24 @@ test('angleDiff wraps to the short way round', () => {
   assert.equal(angleDiff(180, 0), -180);
   assert.equal(angleDiff(725, 0), 5);
 });
+
+// The ground shader measures azimuth from local north (uNorth) and east (north x zenith).
+// Keeping the compass view across a date change must give the hills the same screen
+// coordinates, while the stars behind them move with sidereal time.
+test('changing the date keeps the view and the horizon fixed for a place', () => {
+  const lat = 40.7, lon = -74;
+  const t1 = Date.UTC(2026, 11, 16, 3), t2 = Date.UTC(2027, 5, 2, 9, 30);
+  const f1 = observerFrame(lat, lon, t1), f2 = observerFrame(lat, lon, t2);
+  const q1 = quatFromAzAlt(123, 17, f1);
+  const kept = azAlt(q1, f1);
+  const q2 = quatFromAzAlt(kept.az, kept.alt, f2);
+  const v2 = azAlt(q2, f2);
+  assert.ok(Math.abs(angleDiff(v2.az, 123)) < 1e-6 && Math.abs(v2.alt - 17) < 1e-6);
+  const hillCoord = (q, f) => {
+    const rd = fwd(q);
+    return [rd.dot(f.north), rd.dot(new THREE.Vector3().crossVectors(f.north, f.zenith)), rd.dot(f.zenith)];
+  };
+  hillCoord(q1, f1).forEach((c, i) => assert.ok(Math.abs(c - hillCoord(q2, f2)[i]) < 1e-9));
+  // ...and the sky really did turn: the same view points elsewhere among the stars.
+  assert.ok(fwd(q1).distanceTo(fwd(q2)) > 0.1);
+});
