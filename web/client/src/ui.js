@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { icon, mountIcons } from './icons.js';
+import { formatShare } from './coverage.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const LY_PER_PC = 3.261563777;
@@ -580,6 +581,19 @@ export function setupUI() {
       setText($('scale-label'), n.label);
       setText($('scale-ref'), refName ? `at ${refName}, ${formatDistance(depthPc)} away` : `${formatDistance(depthPc)} away`);
     },
+    // Share of the whole sky on screen (0 to 1).
+    skyShare(fraction) {
+      const text = formatShare(fraction);
+      setText($('hud-share').querySelector('b'), text);
+      setText($('pop-share'), text);
+    },
+    // Which of the two views is lit in the dock.
+    viewMode(fromEarth) {
+      for (const [id, on] of [['sky-btn', fromEarth], ['space-btn', !fromEarth]]) {
+        $(id).classList.toggle('active', on);
+        $(id).setAttribute('aria-pressed', String(on));
+      }
+    },
     status(msg) {
       const el = $('status');
       $('status-text').textContent = msg;
@@ -657,18 +671,23 @@ export function setupUI() {
       // Labels rarely move between frames once the camera rests: skip the DOM work then.
       if (html !== ui._labels) layer.innerHTML = ui._labels = html;
     },
-    saveView(controls) {
+    // The URL holds a place in space and a direction, or only a direction when looking from Earth.
+    saveView(controls, fromEarth) {
       const p = controls.position.map((x) => x.toPrecision(10)).join(',');
       const q = controls.quat.toArray().map((x) => x.toFixed(5)).join(',');
-      history.replaceState(null, '', `#p=${p};q=${q}`);
+      history.replaceState(null, '', fromEarth ? `#q=${q}` : `#p=${p};q=${q}`);
     },
+    // 'space', 'earth' or null: what the URL describes.
     restoreView(controls) {
-      const m = location.hash.match(/p=([^;]+);q=([^;]+)/);
-      if (!m) return;
-      const p = m[1].split(',').map(Number);
+      const m = location.hash.match(/^#(?:p=([^;]+);)?q=([^;]+)/);
+      if (!m) return null;
+      const p = m[1]?.split(',').map(Number);
       const q = m[2].split(',').map(Number);
-      if (p.length === 3 && p.every(Number.isFinite)) controls.position = p;
-      if (q.length === 4 && q.every(Number.isFinite)) controls.quat.fromArray(q).normalize();
+      const ok = (v, n) => v.length === n && v.every(Number.isFinite);
+      if (!ok(q, 4) || (p && !ok(p, 3))) return null;
+      controls.quat.fromArray(q).normalize();
+      if (p) controls.position = p;
+      return p ? 'space' : 'earth';
     },
   };
 

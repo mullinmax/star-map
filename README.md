@@ -170,6 +170,11 @@ smaller queries automatically.
 
 ## Controls
 
+The app opens on the sky as seen from Earth, facing away from the Sun, or standing at
+your location if the browser already shares it with the site. `3D`, next to it in the
+dock, flies out into space, and pressing the sky button brings you back. The status
+chip shows how much of the whole sky is on screen (ground does not count).
+
 Drag to look, `W A S D` to move, `R F` up and down, `Q E` roll, `Shift` to boost.
 Scroll moves the camera towards or away from what is in the middle of the view
 (or the selection), by an amount matched to its distance, and movement speed follows
@@ -179,7 +184,8 @@ there. `Home` (or `H`) returns to the Sun. `Sky from here` uses your location to
 show the night sky from where you stand, with the ground below the horizon.
 Nothing moves on its own; pick a date under Date to see the planets and sky at
 another time. Close to a star with known planets, its system appears with orbits.
-The URL keeps your position, so you can share a view.
+The URL keeps your view, so you can share it: a link to a place in space opens there
+instead of on Earth.
 
 ## Star groups
 

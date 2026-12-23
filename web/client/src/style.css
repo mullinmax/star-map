@@ -431,7 +431,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   #dock { gap: 0; top: 50%; transform: translateY(-50%); }
   #dock #help-toggle { margin-top: 0; }
   #dock #help-toggle::before { display: none; }
-  #dock button { height: min(var(--tap), calc((100dvh - var(--safe-t) - var(--safe-b) - 24px) / 5)); }
+  #dock button { height: min(var(--tap), calc((100dvh - var(--safe-t) - var(--safe-b) - 24px) / 6)); }
   #top { width: min(300px, 40vw); }
   .sheet-head { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
   #info { max-height: 100%; }

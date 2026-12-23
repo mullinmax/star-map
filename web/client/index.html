@@ -20,6 +20,7 @@
           <span class="stat" data-icon="sun"><b id="hud-pos">0 AU</b></span>
           <span class="stat" data-icon="speed"><b id="hud-speed">0 AU/s</b></span>
           <span class="stat" id="hud-stars" data-icon="star"><b>0</b></span>
+          <span class="stat" id="hud-share" data-icon="share"><span><b>0%</b> of sky</span></span>
           <span class="stat near" id="hud-near" data-icon="locate" hidden><b></b></span>
           <span id="hud-busy" class="spin" role="img" aria-label="Loading stars" hidden></span>
         </button>
@@ -38,6 +39,7 @@
     <div id="hud-pop" class="pop" role="group" aria-label="Details" hidden>
       <div class="pop-row" data-icon="star"><b id="pop-stars">0</b><small>stars on screen</small></div>
       <div class="pop-row" data-icon="deepsky"><b id="pop-ext">0</b><small>deep sky objects on screen</small></div>
+      <div class="pop-row" data-icon="share"><b id="pop-share">0%</b><small>of the whole sky on screen</small></div>
       <div class="pop-row" data-icon="magnitude"><b id="pop-depth">0</b><small>faintest magnitude loaded</small></div>
       <div class="pop-row" data-icon="download"><b id="pop-loaded">0</b><small id="pop-loaded-c">stars loaded</small></div>
       <div class="pop-row" data-icon="database"><b id="pop-cache">0</b><small>saved in this browser</small></div>
@@ -56,8 +58,9 @@
     </div>
 
     <nav id="dock" aria-label="Main">
+      <button id="sky-btn" type="button" data-icon="sky" aria-pressed="false" aria-label="Sky from here: the night sky at your location" data-tip="Sky from here"></button>
+      <button id="space-btn" type="button" data-icon="cube" aria-pressed="false" aria-label="3D: fly through space" data-tip="3D"></button>
       <button id="home-btn" type="button" data-icon="home" aria-label="Home: back to the Sun" data-tip="Home" data-key="H"></button>
-      <button id="sky-btn" type="button" data-icon="sky" aria-label="Sky from here: the night sky at your location" data-tip="Sky from here"></button>
       <button id="groups-toggle" type="button" data-icon="groups" aria-label="Star groups: constellations, probes and stories" aria-controls="groups" aria-expanded="false" data-tip="Star groups" data-key="G"></button>
       <button id="time-toggle" type="button" data-icon="time" aria-label="Date and time" aria-controls="time" aria-expanded="false" data-tip="Date and time" data-key="T"></button>
       <button id="help-toggle" type="button" data-icon="help" aria-label="Controls" aria-expanded="false" data-tip="Controls" data-key="?"></button>
