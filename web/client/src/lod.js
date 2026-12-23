@@ -8,10 +8,11 @@
 //
 // A tile holds far more stars than the ones that made it wanted, and its
 // neighbour may not be loaded at all, so drawing everything that is loaded
-// would outline the tile cubes.  The manager therefore keeps `shown`: the
-// faintest apparent magnitude for which every star around the camera is
-// loaded.  Shaders draw nothing fainter, which makes the picture depend on
-// the stars alone and never on which tiles happen to be in memory.
+// can outline the tile cubes.  A layer made with `cut` therefore keeps
+// `shown`: the faintest apparent magnitude for which every star around the
+// camera is loaded.  Shaders draw nothing fainter, which makes the picture
+// depend on the stars alone and never on which tiles happen to be in memory.
+// Without `cut` (the viewer's choice today) everything loaded is drawn.
 
 import { decodeTile, distToBox, keyBounds } from './tiles.js';
 import { Fetcher } from './fetcher.js';

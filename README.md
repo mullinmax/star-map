@@ -53,14 +53,15 @@ extended objects) is a sparse octree:
   is the next brightest of its patch, so the sky downloads brightest first and
   everything that has arrived is drawn. Stars with a measured distance are in
   both indexes, which costs disk (the test set grew from 260 MB to 490 MB).
-* In 3D the index is sorted by true brightness. There a tile holds far more
-  stars than the ones that made it worth fetching, and the tile next to it may
-  not be loaded, so stars are drawn only down to the magnitude for which
-  everything around the camera is loaded. Otherwise the cubes of loaded tiles
-  show up as blocks of extra stars, most of all from far outside.
-* Every star inside the drawn depth is drawn, however faint; the ones too dim
-  to see one by one add up to a glow. The star count on the status chip uses
-  the same rule as the shader, so it counts every star drawn on screen.
+* In 3D the index is sorted by true brightness and tiles are fetched in order
+  of how bright their brightest star looks from the camera. Everything loaded
+  is drawn there too. A tile holds far more stars than the ones that made it
+  worth fetching, so from far outside the cubes of loaded tiles can show as
+  denser patches; the loader can hide them by drawing only to the depth loaded
+  everywhere (`cut` in `lod.js`), which is switched off.
+* Every loaded star is drawn, however faint; the ones too dim to see one by
+  one add up to a glow. The star count on the status chip uses the same rule
+  as the shader, so it counts every star drawn on screen.
 * Tiles are kept in the browser (IndexedDB, keyed by content hash, up to half
   the site's storage quota or 8 GB), so reloads and unchanged tiles in new builds
   come from disk. While idle, the viewer prefetches tiles into that cache, best

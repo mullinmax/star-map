@@ -120,6 +120,9 @@ async function main() {
     layers.stars = new LayerLOD({
       name: 'stars', meta: meta.layers.stars, fetcher, scene, buildMesh: buildStarMesh, shared,
       magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
+      // Maxwell's call: always draw whatever is loaded, also where that lets the cubes of
+      // loaded tiles show as denser patches.  `cut: true` hides those instead.
+      cut: false,
     });
   }
 
