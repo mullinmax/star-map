@@ -13,6 +13,13 @@ Keep both in sync with this file. All values are little endian.
 bit 0 set means +x half, bit 1 means +y, bit 2 means +z. Layer extents are
 fixed (stars: half size 2^17 pc, extended: 2^34 pc) so keys are stable between builds.
 
+The `sky` layer (half size 16 pc) is the index for views from Earth. It uses the
+star tile format with every star placed on a sphere of 10 pc around the Sun in its
+direction, and its apparent magnitude from the Sun in place of the absolute one (the
+two are equal at 10 pc, so the viewer's brightness maths needs no special case).
+Tiles are therefore sorted by brightness as seen from Earth. The object record of a
+star with a measured distance holds its real position and absolute magnitude.
+
 Coordinates are galactic cartesian parsecs centred on the Sun:
 +x towards the Galactic centre, +y along Galactic rotation, +z to the north Galactic pole.
 

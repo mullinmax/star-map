@@ -629,8 +629,8 @@ export function setupUI() {
     showObject(obj, extra = {}) {
       const el = $('info');
       if (!obj) return sheets.get('info').close(true);
-      const skyOnly = obj.layer === 'sky';
-      const isStar = obj.layer === 'stars' || skyOnly;
+      const skyOnly = obj.layer === 'sky' && obj.dist_pc == null;
+      const isStar = obj.layer !== 'extended';
       const stats = [statCell('distance', skyOnly ? 'Unknown' : formatDistance(extra.distSun), skyOnly ? 'not measured' : 'from Sun')];
       // Sky-only stars carry their brightness as seen from Earth (apparent magnitude).
       if (obj.absmag != null) stats.push(statCell('magnitude', obj.absmag.toFixed(2).replace('-', '−'), skyOnly ? 'as seen from Earth' : 'magnitude'));

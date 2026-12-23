@@ -14,9 +14,13 @@ const HALO_R0 = '1.6'; // halo scale radius, CSS px
 const SPIKE_B = '0.0035'; // spike peak relative to the core
 const SPIKE_R1 = '2.5'; // spike falloff scale, CSS px
 const VISIBLE = '0.004'; // dimmest halo worth rasterising
-const MIN_VIS = 0.012; // dimmest star drawn at all
-const CUT_BAND = 0.5; // magnitudes over which stars fade out at the loaded depth
-const FLOOR_BAND = 1.5; // the same for the faint "findable" dots
+// Every loaded star within the shown depth is drawn, however faint: thousands of dots too
+// dim to see one by one still add up to the glow of the Milky Way.  Below MIN_VIS a star
+// could not change even a black pixel on an 8 bit screen, so there it is left out.
+const MIN_VIS = '2.0e-6';
+const SMALL_VIS = '0.012'; // fainter than this a star is a single small dot
+const CUT_BAND = '0.5'; // magnitudes over which stars fade out at the loaded depth
+const FLOOR_BAND = '1.5'; // the same for the faint "findable" dots
 
 const vertexShader = /* glsl */ `
 ${COMMON}
@@ -73,6 +77,7 @@ void main() {
   float rSpike = vSpike * ${SPIKE_R1} * sqrt(f * ${SPIKE_B} / ${VISIBLE});
   float r = min(max(2.5, max(rHalo, rSpike)), 190.0) * uDpr;
   r = min(r, uMaxPoint * 0.5);
+  if (vis < ${SMALL_VIS}) r = 1.25 * uDpr;
   gl_PointSize = 2.0 * r;
   vR = r / uDpr;
   vCore = min(vis, 2000.0);
@@ -158,22 +163,24 @@ const smooth = (a, b, x) => {
 // The vertex shader's brightness of a star of apparent magnitude m, for counting on the
 // CPU exactly what the GPU draws.  Keep in step with the shader above.
 function visibility(m, { magLimit, exposure, floor, shown }) {
+  shown = Math.min(shown, 1e9); // a layer that draws everything it has
   const flux = 0.22 * Math.pow(2, -1.3287712 * (m - magLimit)) * exposure;
   const crowd = Math.min(1, Math.max(0, floor / 0.3));
   let vis = flux < 1 ? flux + (Math.pow(flux, 0.8) - flux) * crowd : flux;
-  vis *= 1 - smooth(shown - CUT_BAND, shown, m);
+  vis *= 1 - smooth(shown - Number(CUT_BAND), shown, m);
   const k = 0.08 + (0.3 - 0.08) * (1 - smooth(1, 7, m - magLimit));
-  return Math.max(vis, floor * (1 - smooth(shown - FLOOR_BAND, shown, m)) * k);
+  return Math.max(vis, floor * (1 - smooth(shown - Number(FLOOR_BAND), shown, m)) * k);
 }
 
 // Faintest apparent magnitude the star shader draws with these uniform values
 // (brightness only falls with magnitude, so one threshold describes it).
 export function faintestDrawn(u) {
-  let lo = -30, hi = u.shown;
-  if (visibility(lo, u) < MIN_VIS) return -Infinity;
+  if (!(u.shown > -30)) return -Infinity;
+  let lo = -30, hi = Math.min(u.shown, 60);
+  if (!(visibility(lo, u) >= Number(MIN_VIS))) return -Infinity;
   for (let i = 0; i < 40; i++) {
     const mid = (lo + hi) / 2;
-    if (visibility(mid, u) >= MIN_VIS) lo = mid;
+    if (visibility(mid, u) >= Number(MIN_VIS)) lo = mid;
     else hi = mid;
   }
   return lo;

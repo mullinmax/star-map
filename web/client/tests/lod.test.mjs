@@ -55,7 +55,7 @@ function buildTree(n, seed = 1) {
   return { tiles, stars, meta: { root_half: ROOT_HALF, root_hash: '', root_min_absmag: root.min, count: root.count } };
 }
 
-function makeLod(tree, { depth, budget }) {
+function makeLod(tree, { depth, budget, cut = true }) {
   const fetcher = {
     load: (layer, key) => Promise.resolve(tree.tiles.get(key).buf),
     prioritise() {},
@@ -65,7 +65,7 @@ function makeLod(tree, { depth, budget }) {
   const mesh = () => ({ visible: false, material: { uniforms: { uFade: { value: 0 } }, dispose() {} }, geometry: { dispose() {} } });
   return new LayerLOD({
     name: 'stars', meta: tree.meta, fetcher, scene: { add() {}, remove() {} }, buildMesh: mesh, shared: {},
-    magLimit: () => depth.value, sizeFactor: 6, budget,
+    magLimit: () => depth.value, sizeFactor: 6, budget, cut,
   });
 }
 
@@ -148,4 +148,29 @@ test('preloading a destination fetches its tiles without drawing them', async ()
   // Arriving there needs nothing more from the network.
   lod.update(dest, 1e6 + 200);
   assert.equal(lod.pending, 0);
+});
+
+test('a layer that does not cut draws whatever has arrived', async () => {
+  const tree = buildTree(6000);
+  const lod = makeLod(tree, { depth: { value: 10 }, budget: 1e9, cut: false });
+  await settle(lod, [0.01, 0, 0]);
+  assert.equal(lod.shown, Infinity);
+  assert.equal(lod.uShown.value, 1e9);
+  assert.ok(lod.visiblePoints > 0);
+  assert.equal(lod.missing, 0);
+});
+
+test('a hidden layer gives most of its memory back and draws at once on return', async () => {
+  const tree = buildTree(6000);
+  const depth = { value: 14 };
+  const lod = makeLod(tree, { depth, budget: 4000 });
+  const cam = [0.01, 0, 0];
+  await settle(lod, cam);
+  const before = lod.loadedPoints;
+  lod.hide(1e7);
+  assert.ok(lod.loadedPoints <= Math.max(1000, CAPACITY) && lod.loadedPoints < before);
+  assert.equal(lod.visiblePoints, 0);
+  lod.update(cam, 1e7 + 16);
+  assert.ok(lod.shown > 0);
+  assert.equal(missingBelowShown(tree, lod, cam) >= 0, true);
 });

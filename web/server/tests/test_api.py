@@ -49,6 +49,7 @@ def test_meta_tiles_objects_search(client):
     assert "immutable" in r.headers["cache-control"]
     res = client.get("/api/search", params={"q": "veg"}).json()["results"]
     assert res and res[0]["name"] == "Vega"
+    assert [r["layer"] for r in res] == ["stars"]  # not its twin in the sky layer
     o = client.get(f"/api/{b}/object/stars/{res[0]['node']}/{res[0]['i']}").json()
     assert o["name"] == "Vega"
     sun = client.get("/api/search", params={"q": "sun"}).json()["results"][0]
@@ -90,15 +91,15 @@ def test_open_connections_stay_bounded(client, monkeypatch):
     monkeypatch.setattr(app.pool, "limit", 3)
     b = app.store.current()
     keys = []
-    for files in b.shards.values():
+    for layer, files in b.shards.items():
         for f in files.values():
             con = sqlite3.connect(b.path / f)
-            keys += [k for (k,) in con.execute("SELECT key FROM nodes")]
+            keys += [(layer, k) for (k,) in con.execute("SELECT key FROM nodes")]
             con.close()
     assert len({f for files in b.shards.values() for f in files.values()}) > 3
 
-    def get(k):
-        assert client.get(f"/api/{b.id}/tile/stars/{k}").status_code == 200
+    def get(lk):
+        assert client.get(f"/api/{b.id}/tile/{lk[0]}/{lk[1]}").status_code == 200
 
     with ThreadPoolExecutor(8) as ex:
         list(ex.map(get, keys))

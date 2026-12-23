@@ -21,6 +21,12 @@ export class Fetcher {
     this.canVerify = !!(globalThis.crypto && crypto.subtle);
   }
 
+  // Anything on its way or waiting that the current view asked for (background
+  // preloads, queued far behind everything else, do not count).
+  get busy() {
+    return this.active > 0 || this.queue.some((j) => j.priority < 50);
+  }
+
   static id(layer, key) {
     return `${layer}/${key}`;
   }
