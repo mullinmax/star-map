@@ -209,6 +209,7 @@ export class SystemView {
     this.glow = buildStarMesh(
       { positions: new Float64Array([obj.x, obj.y, obj.z]), absmag: new Float32Array([obj.absmag]), teff: new Uint16Array([obj.teff || 5772]) },
       glowShared,
+      { uShown: { value: 1e9 } }, // never cut by the loaded depth
     );
     this.glow.material.uniforms.uFade.value = 1;
     this.scene.add(this.glow);

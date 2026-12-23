@@ -24,7 +24,7 @@ const SHOWN_RISE = 4;
 const SHOWN_FALL = 10;
 
 export class LayerLOD {
-  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, sizeFactor, budget }) {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget }) {
     this.name = name;
     this.meta = meta;
     this.fetcher = fetcher;
@@ -32,6 +32,7 @@ export class LayerLOD {
     this.buildMesh = buildMesh;
     this.shared = shared;
     this.magLimit = magLimit; // () => number
+    this.maxMag = maxMag; // () => the limit once everything has loaded
     this.sizeFactor = sizeFactor;
     this.budget = budget;
     this.nodes = new Map();
@@ -40,7 +41,9 @@ export class LayerLOD {
     this.visibleNodes = 0;
     this.nearest = Infinity;
     this.pending = 0;
-    this.skipped = 0;
+    this.skipped = 0; // wanted tiles left out because the point budget is spent
+    this.missing = 0; // wanted tiles not loaded yet (on their way, or failed and to be retried)
+    this.remaining = 0; // objects in view that are not drawn but would be at maxMag
     this.frame = 0;
     this.lastUpdate = 0;
     this.shown = magLimit() + MAG_MARGIN;
@@ -73,6 +76,8 @@ export class LayerLOD {
   update(cam, now, cull = null, inView = null) {
     this.frame++;
     const limit = this.magLimit() + MAG_MARGIN;
+    const maxLimit = this.maxMag() + MAG_MARGIN;
+    let missing = 0, remaining = 0;
     const root = this.nodes.get('r');
     const wanted = [];
     let points = 0;
@@ -99,6 +104,7 @@ export class LayerLOD {
       if (full && node.state === 'new') {
         // Not worth fetching while the budget is spent, but it is a gap all the same.
         skipped++;
+        remaining += node.subtreeCount;
         if (mFar < complete) complete = mFar;
         continue;
       }
@@ -110,6 +116,8 @@ export class LayerLOD {
           this.fetcher.prioritise(this.name, node.key, fetchPri);
           if (seen && m < arriving) arriving = m;
         }
+        missing++;
+        remaining += node.subtreeCount;
         continue;
       }
       if (node !== root && (full || points + node.tile.count > this.budget)) {
@@ -117,6 +125,7 @@ export class LayerLOD {
         // anywhere, and every cube after it (all fainter) would be wasted.
         full = true;
         skipped++;
+        remaining += node.subtreeCount;
         if (mFar < complete) complete = mFar;
         continue;
       }
@@ -134,7 +143,7 @@ export class LayerLOD {
           // A skipped cube around the camera could hold anything; judge it from a little way off.
           const mFar = child.minAbsmag + 5 * Math.log10(Math.max(s.d, child.half / 4, 1e-9) / 10);
           open.push({ node: child, pri: s.pri, m: s.m, mFar, seen: !inView || inView(child.center, child.half) });
-        }
+        } else if (s.m < maxLimit) remaining += child.subtreeCount;
       }
     }
     if (this.frame % 10 === 0) this.nearest = nearest;
@@ -149,6 +158,10 @@ export class LayerLOD {
     if (goal > this.shown) this.shown = Math.min(goal, this.shown + SHOWN_RISE * dt);
     else this.shown = Math.max(goal, this.shown - SHOWN_FALL * dt);
     this.uShown.value = this.shown;
+    // Loaded but not yet shown counts as still loading (for the loading bar).
+    if (!missing && !skipped && this.shown < limit - 0.01) missing = 1;
+    this.missing = missing;
+    this.remaining = remaining;
 
     // Show wanted, hide the rest, evict stale nodes over budget.
     const wantedSet = new Set(wanted);
@@ -183,8 +196,7 @@ export class LayerLOD {
     }
     this.visiblePoints = 0;
     this.visibleNodes = 0;
-    this.pending = 0;
-    this.skipped = 0;
+    this.pending = this.skipped = this.missing = this.remaining = 0;
   }
 
   // Fetch what a view from `cam` will need without showing it: called with the end point

@@ -362,7 +362,7 @@ export function setupNav({ controls, camera, ui, getFrame }) {
   const coach = buildCoach({
     layer,
     isTouch: () => touchSeen,
-    context: () => ({ sky: !!controls.upAxis, target: !!controls.target, gyro: !gyroBtn.hidden }),
+    context: () => ({ sky: controls.fovZoom, horizon: !!controls.upAxis, target: !!controls.target, gyro: !gyroBtn.hidden }),
   });
   ui.onHelp = () => coach.toggle();
   addEventListener('keydown', (e) => {
@@ -474,7 +474,9 @@ function buildCoach({ layer, isTouch, context }) {
   function render() {
     const ctx = context();
     let ids = SETS[mode][ctx.sky ? 'sky' : 'fly'];
-    if (!ctx.gyro) ids = ids.filter((id) => id !== 'gyro');
+    if (!ctx.gyro || !ctx.horizon) ids = ids.filter((id) => id !== 'gyro');
+    // The compass is only there when standing on the ground.
+    if (!ctx.horizon) ids = ids.filter((id) => id !== 'north');
     root.dataset.n = ids.length;
     grid.innerHTML = ids
       .map((id) => {
