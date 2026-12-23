@@ -14,6 +14,13 @@ const HALO_R0 = '1.6'; // halo scale radius, CSS px
 const SPIKE_B = '0.0035'; // spike peak relative to the core
 const SPIKE_R1 = '2.5'; // spike falloff scale, CSS px
 const VISIBLE = '0.004'; // dimmest halo worth rasterising
+// Every loaded star within the shown depth is drawn, however faint: thousands of dots too
+// dim to see one by one still add up to the glow of the Milky Way.  Below MIN_VIS a star
+// could not change even a black pixel on an 8 bit screen, so there it is left out.
+const MIN_VIS = '2.0e-6';
+const SMALL_VIS = '0.012'; // fainter than this a star is a single small dot
+const CUT_BAND = '0.5'; // magnitudes over which stars fade out at the loaded depth
+const FLOOR_BAND = '1.5'; // the same for the faint "findable" dots
 
 const vertexShader = /* glsl */ `
 ${COMMON}
@@ -23,8 +30,7 @@ attribute vec3 posLo;
 uniform vec3 uCamHi;
 uniform vec3 uCamLo;
 uniform float uMagLimit;
-uniform float uLoadLimit;
-uniform float uZoomBoost;
+uniform float uShown;
 uniform float uFloor;
 uniform float uExposure;
 uniform float uDpr;
@@ -50,12 +56,15 @@ void main() {
   // true linear flux when it is crowded (uFloor drops) so dense fields do not wash out.
   float crowd = clamp(uFloor / 0.3, 0.0, 1.0);
   float vis = flux < 1.0 ? mix(flux, stretch(flux), crowd) : flux;
-  // Everything within the loaded depth stays findable, dimmer the fainter it is.
-  float depth = uLoadLimit + uZoomBoost;
-  float inDepth = fade * smoothstep(depth + 0.75, depth - 0.75, m);
+  // Nothing fainter than what is loaded all around the camera is drawn (uShown, from the
+  // LOD manager), so a tile that happens to be in memory never shows up as a block of
+  // extra stars next to one that is not.
+  vis *= 1.0 - smoothstep(uShown - ${CUT_BAND}, uShown, m);
+  // Everything within that depth stays findable, dimmer the fainter it is.
+  float inDepth = fade * (1.0 - smoothstep(uShown - ${FLOOR_BAND}, uShown, m));
   vis = max(vis, uFloor * inDepth * mix(0.08, 0.3, smoothstep(7.0, 1.0, m - uMagLimit)));
   if (abs(absmag - uHide.w) < 0.002 && distance(p, uHide.xyz) < 0.02) vis = 0.0;
-  if (vis < 0.012) {
+  if (vis < ${MIN_VIS}) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
     return;
@@ -68,6 +77,7 @@ void main() {
   float rSpike = vSpike * ${SPIKE_R1} * sqrt(f * ${SPIKE_B} / ${VISIBLE});
   float r = min(max(2.5, max(rHalo, rSpike)), 190.0) * uDpr;
   r = min(r, uMaxPoint * 0.5);
+  if (vis < ${SMALL_VIS}) r = 1.25 * uDpr;
   gl_PointSize = 2.0 * r;
   vR = r / uDpr;
   vCore = min(vis, 2000.0);
@@ -107,14 +117,13 @@ void main() {
 }
 `;
 
-export function createStarMaterial(shared) {
+export function createStarMaterial(shared, uShown) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uCamHi: shared.uCamHi,
       uCamLo: shared.uCamLo,
       uMagLimit: shared.uStarMagLimit,
-      uLoadLimit: shared.uLoadLimit,
-      uZoomBoost: shared.uZoomBoost,
+      uShown,
       uFloor: shared.uFloor,
       uExposure: shared.uExposure,
       uDpr: shared.uDpr,
@@ -132,7 +141,7 @@ export function createStarMaterial(shared) {
   });
 }
 
-export function buildStarMesh(tile, shared) {
+export function buildStarMesh(tile, shared, lod) {
   const g = new THREE.BufferGeometry();
   const { hi, lo } = splitHiLo(tile.positions);
   g.setAttribute('position', new THREE.BufferAttribute(hi, 3));
@@ -140,8 +149,39 @@ export function buildStarMesh(tile, shared) {
   g.setAttribute('absmag', new THREE.BufferAttribute(tile.absmag, 1));
   g.setAttribute('teff', new THREE.BufferAttribute(tile.teff, 1));
   // Bounds are handled by the LOD manager; skip three's frustum test (offsets move every frame).
-  const pts = new THREE.Points(g, createStarMaterial(shared));
+  const pts = new THREE.Points(g, createStarMaterial(shared, lod.uShown));
   pts.frustumCulled = false;
   pts.renderOrder = 1;
   return pts;
+}
+
+const smooth = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+// The vertex shader's brightness of a star of apparent magnitude m, for counting on the
+// CPU exactly what the GPU draws.  Keep in step with the shader above.
+function visibility(m, { magLimit, exposure, floor, shown }) {
+  shown = Math.min(shown, 1e9); // a layer that draws everything it has
+  const flux = 0.22 * Math.pow(2, -1.3287712 * (m - magLimit)) * exposure;
+  const crowd = Math.min(1, Math.max(0, floor / 0.3));
+  let vis = flux < 1 ? flux + (Math.pow(flux, 0.8) - flux) * crowd : flux;
+  vis *= 1 - smooth(shown - Number(CUT_BAND), shown, m);
+  const k = 0.08 + (0.3 - 0.08) * (1 - smooth(1, 7, m - magLimit));
+  return Math.max(vis, floor * (1 - smooth(shown - Number(FLOOR_BAND), shown, m)) * k);
+}
+
+// Faintest apparent magnitude the star shader draws with these uniform values
+// (brightness only falls with magnitude, so one threshold describes it).
+export function faintestDrawn(u) {
+  if (!(u.shown > -30)) return -Infinity;
+  let lo = -30, hi = Math.min(u.shown, 60);
+  if (!(visibility(lo, u) >= Number(MIN_VIS))) return -Infinity;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (visibility(mid, u) >= Number(MIN_VIS)) lo = mid;
+    else hi = mid;
+  }
+  return lo;
 }

@@ -387,6 +387,15 @@ export class FlightControls {
     this.quat.setFromRotationMatrix(m);
   }
 
+  // Where the current flight will end, or null when not flying.
+  flightEnd() {
+    const f = this.flight;
+    if (!f) return null;
+    if (f.view) return f.end;
+    const k = f.d0 > 0 ? f.stopDist / f.d0 : 0;
+    return [f.p[0] + (f.start[0] - f.p[0]) * k, f.p[1] + (f.start[1] - f.p[1]) * k, f.p[2] + (f.start[2] - f.p[2]) * k];
+  }
+
   // Animated flight to stop at `stopDist` from p.
   flyTo(p, stopDist, radius = 0) {
     this.zoomPending = 0;

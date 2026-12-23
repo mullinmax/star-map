@@ -43,7 +43,7 @@ class Heap {
 }
 
 export class Prefetcher {
-  constructor({ fetcher, cache, meta, home = [0, 0, 0] }) {
+  constructor({ fetcher, cache, meta, home = [0, 0, 0], sky = false }) {
     this.fetcher = fetcher;
     this.cache = cache;
     this.home = home;
@@ -52,8 +52,10 @@ export class Prefetcher {
     this.stats = { tiles: 0, bytes: 0 };
     // Deep sky tiles look much fainter per object than stars at the same priority; offset them.
     this.offset = { stars: 0, extended: -6.5 };
+    // The app opens on the sky from Earth; when that layer holds every star it comes first.
+    if (sky) this.offset.sky = -3;
     for (const [layer, m] of Object.entries(meta.layers)) {
-      if (!(layer in this.offset)) continue; // the sky-only layer is fetched when it is used
+      if (!(layer in this.offset)) continue; // a sky layer of leftovers is fetched when it is used
       this._push(layer, 'r', m.root_hash, m.root_min_absmag ?? -30, m.root_half);
       this.halves = { ...(this.halves || {}), [layer]: m.root_half };
     }
@@ -62,7 +64,8 @@ export class Prefetcher {
   _push(layer, key, hash, minAbsmag, rootHalf) {
     const { center, half } = keyBounds(key, rootHalf ?? this.halves[layer]);
     const d = distToBox(this.home, center, half);
-    const pri = minAbsmag + 5 * Math.log10(Math.max(d, 1e-3) / 10) + this.offset[layer];
+    // Sky tiles carry brightness as seen from home already.
+    const pri = (layer === 'sky' ? minAbsmag : minAbsmag + 5 * Math.log10(Math.max(d, 1e-3) / 10)) + this.offset[layer];
     this.heap.push({ layer, key, hash, pri });
   }
 

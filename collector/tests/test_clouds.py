@@ -153,23 +153,43 @@ def test_build_has_cloud_members_and_a_sky_layer(tmp_path, monkeypatch):
     out = build(cfg)
     idx = sqlite3.connect(out / "index.sqlite")
     layers = {n: json.loads(m) for n, m in idx.execute("SELECT name, meta FROM layers")}
-    assert layers["sky"]["count"] == 2 * 5  # two chunks, five faint unknowns each
     assert layers["stars"]["count"] == 1 + 2 * (35 + 40)  # Sun, measured stars, LMC members
-    con = sqlite3.connect(out / "sky" / "r.sqlite") if (out / "sky" / "r.sqlite").exists() else None
-    files = list((out / "sky").glob("*.sqlite"))
-    rows = []
-    for f in files:
-        rows += sqlite3.connect(f).execute("SELECT x, y, z, dist_pc FROM objects").fetchall()
-    assert len(rows) == 10
-    for x, y, z, d in rows:
-        assert d is None and abs(np.hypot(np.hypot(x, y), z) - 10.0) < 1e-6
+    # The sky layer holds every star but the Sun: five faint unknowns per chunk, and each
+    # measured star again as it appears from Earth.
+    assert layers["sky"]["count"] == 2 * 5 + 2 * (35 + 40)
+    assert layers["sky"]["all_stars"] is True
+    rows, tiles_ = [], []
+    for f in (out / "sky").glob("*.sqlite"):
+        con = sqlite3.connect(f)
+        rows += con.execute("SELECT node, i, x, y, z, dist_pc, absmag FROM objects").fetchall()
+        tiles_ += con.execute("SELECT key, tile FROM nodes").fetchall()
+    unknown = [r for r in rows if r[5] is None]
+    assert len(unknown) == 10
+    for _, _, x, y, z, _, _ in unknown:
+        assert abs(np.hypot(np.hypot(x, y), z) - 10.0) < 1e-6
+    # A measured star: its record is the real one, its tile entry the view from Earth.
+    import gzip
+
+    raw = {k: gzip.decompress(t) for k, t in tiles_}
+    checked = 0
+    for node, i, x, y, z, d, absmag in rows:
+        if d is None:
+            continue
+        n = int.from_bytes(raw[node][8:12], "little")
+        pos = np.frombuffer(raw[node], "<f8", 3 * n, 240).reshape(n, 3)[i]
+        mag = np.frombuffer(raw[node], "<f4", n, 240 + 24 * n)[i]
+        r = np.hypot(np.hypot(x, y), z)
+        assert abs(r - d) < 1e-6 * max(d, 1) and abs(np.linalg.norm(pos) - 10.0) < 1e-6
+        assert np.allclose(pos / 10.0, np.array([x, y, z]) / r, atol=1e-9)
+        assert abs(mag - (absmag + 5 * np.log10(d / 10))) < 1e-3
+        checked += 1
+    assert checked == 150
     rows = []
     for f in (out / "stars").glob("*.sqlite"):
         rows += sqlite3.connect(f).execute("SELECT dist_pc FROM objects WHERE source='gaia'").fetchall()
     dists = sorted(r[0] for r in rows)
     assert sum(abs(d - 49_590.0) < 1e-6 for d in dists) == 80
     assert not any(1000 < d < 40_000 for d in dists)  # no spike
-    del con
 
 
 def test_old_bands_are_refetched_and_kept_until_replaced(tmp_path, monkeypatch):

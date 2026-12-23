@@ -34,7 +34,7 @@ from .sources import EXTENDED_PRIORITY, STAR_PRIORITY
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: the sky layer holds every star, sorted by brightness from Earth
 
 NODE_DDL = """
 CREATE TABLE nodes (
@@ -126,6 +126,27 @@ def _sky_xyz(df: pd.DataFrame) -> pd.DataFrame:
     df["x"], df["y"], df["z"] = xyz[:, 0], xyz[:, 1], xyz[:, 2]
     df["absmag"] = df["vmag"].astype(np.float32)
     df["dist_pc"] = np.nan
+    for col in ("tx", "ty", "tz", "tabsmag"):  # no true position (see _sky_copy)
+        df[col] = np.nan
+    return df
+
+
+def _sky_copy(df: pd.DataFrame) -> pd.DataFrame:
+    """Stars with a measured position, as the sky layer stores them: where they appear from
+    the Sun and how bright.  The sky layer then holds every star sorted by brightness as seen
+    from Earth, so a view from Earth can load exactly the brightest first.  The true position
+    and magnitude ride along (t* columns) for the object records."""
+    from .octree import SKY_RADIUS_PC
+
+    xyz = df[["x", "y", "z"]].to_numpy(np.float64)
+    dist = np.linalg.norm(xyz, axis=1)
+    df = df[dist > 1e-3].copy()  # not the Sun itself: from Earth it has no fixed direction
+    xyz, dist = xyz[dist > 1e-3], dist[dist > 1e-3]
+    absmag = df["absmag"].to_numpy(np.float64)
+    df["tx"], df["ty"], df["tz"], df["tabsmag"] = xyz[:, 0], xyz[:, 1], xyz[:, 2], absmag
+    unit = xyz / dist[:, None] * SKY_RADIUS_PC
+    df["x"], df["y"], df["z"] = unit[:, 0], unit[:, 1], unit[:, 2]
+    df["absmag"] = (absmag + astro.distance_modulus(dist)).astype(np.float32)
     return df
 
 
@@ -223,6 +244,7 @@ class LayerBuilder:
         self.root_half = store.root_half
         self.kind = tiles.KIND_EXTENDED if layer == "extended" else tiles.KIND_STARS
         self.planet_systems: set[str] = set()
+        self.extra_meta: dict = {}
 
     # ----------------------------------------------------------------- encode
     def _flags(self, df: pd.DataFrame) -> np.ndarray:
@@ -255,6 +277,12 @@ class LayerBuilder:
             "system_id": df["system_id"] if star else None,
         }
         n = len(df)
+        if "tx" in df.columns:
+            # Sky layer: a star with a measured position is recorded as it really is.
+            df = df.copy()
+            real = df["tx"].notna().to_numpy()
+            for col, true in (("x", "tx"), ("y", "ty"), ("z", "tz"), ("absmag", "tabsmag")):
+                df[col] = np.where(real, df[true].to_numpy(np.float64), df[col].to_numpy(np.float64))
         get = lambda c: df[c].to_numpy() if c in df.columns else [None] * n  # noqa: E731
         opt = lambda v: v.to_numpy() if v is not None else [None] * n  # noqa: E731
         for i, row in enumerate(
@@ -410,6 +438,7 @@ class LayerBuilder:
             "shards": len(shards),
             "top_nodes": n_top,
             "top_file": f"{self.layer}/_top.sqlite" if n_top else None,
+            **self.extra_meta,
         }
         self.index.execute(
             "INSERT INTO layers VALUES (?,?)", (self.layer, json.dumps(meta))
@@ -426,9 +455,11 @@ def _write_names(index: sqlite3.Connection, out_dir: Path) -> int:
     for path in sorted(out_dir.glob("*/*.sqlite")):
         layer = path.parent.name
         con = sqlite3.connect(path)
+        # The sky layer repeats every star that has a measured position; search finds the original.
+        twin = " AND dist_pc IS NULL" if layer == "sky" else ""
         rows = con.execute(
             "SELECT node, i, name, aliases, absmag, source FROM objects "
-            "WHERE source NOT IN ('gaia', 'glade') OR name NOT LIKE 'Gaia DR%'"
+            f"WHERE (source NOT IN ('gaia', 'glade') OR name NOT LIKE 'Gaia DR%'){twin}"
         )
         batch = []
         for node, i, name, aliases, absmag, source in rows:
@@ -503,6 +534,10 @@ def build(cfg, force: bool = False) -> Path | None:
                 df = _with_xyz(df)
                 n_in += len(df)
                 store.add(df)
+                if layer == "stars":
+                    twin = _sky_copy(df)
+                    sky.add(twin)
+                    n_sky += len(twin)
         if store.dropped:
             log.warning("%s: %d objects outside the layer extent were dropped", layer, store.dropped)
         if n_in == 0:
@@ -512,6 +547,8 @@ def build(cfg, force: bool = False) -> Path | None:
             continue
         lb = LayerBuilder(cfg, layer, store, tmp, index)
         lb.planet_systems = systems
+        if layer == "sky":
+            lb.extra_meta = {"all_stars": True}
         layers[layer] = lb.build()
         shutil.rmtree(store.root, ignore_errors=True)
 

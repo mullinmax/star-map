@@ -15,9 +15,16 @@ export class Fetcher {
     this.raw = new Map(); // tileId -> ArrayBuffer (uncompressed)
     this.p2p = null;
     this.queue = [];
+    this.queued = new Map(); // tileId -> job still waiting in the queue
     this.active = 0;
     this.stats = { fromServer: 0, bytesFromServer: 0, fromCache: 0, hashFailures: 0 };
     this.canVerify = !!(globalThis.crypto && crypto.subtle);
+  }
+
+  // Anything on its way or waiting that the current view asked for (background
+  // preloads, queued far behind everything else, do not count).
+  get busy() {
+    return this.active > 0 || this.queue.some((j) => j.priority < 50);
   }
 
   static id(layer, key) {
@@ -40,20 +47,26 @@ export class Fetcher {
   // priority: lower first.  Returns a promise of the raw ArrayBuffer.
   load(layer, key, hash, priority) {
     return new Promise((resolve, reject) => {
-      this.queue.push({ layer, key, hash, priority, resolve, reject });
+      const job = { layer, key, hash, priority, resolve, reject };
+      this.queue.push(job);
+      this.queued.set(Fetcher.id(layer, key), job);
       this._pump();
     });
   }
 
-  reprioritise(fn) {
-    for (const job of this.queue) job.priority = fn(job.layer, job.key, job.priority);
+  // Keep a waiting download's place in the queue in step with the moving camera.
+  prioritise(layer, key, priority) {
+    const job = this.queued.get(Fetcher.id(layer, key));
+    if (job) job.priority = priority;
   }
 
   cancel(predicate) {
     const keep = [];
     for (const job of this.queue) {
-      if (predicate(job.layer, job.key)) job.reject(new Error('cancelled'));
-      else keep.push(job);
+      if (predicate(job.layer, job.key)) {
+        this.queued.delete(Fetcher.id(job.layer, job.key));
+        job.reject(new Error('cancelled'));
+      } else keep.push(job);
     }
     this.queue = keep;
   }
@@ -63,6 +76,7 @@ export class Fetcher {
     this.queue.sort((a, b) => a.priority - b.priority);
     while (this.active < MAX_CONCURRENT && this.queue.length) {
       const job = this.queue.shift();
+      this.queued.delete(Fetcher.id(job.layer, job.key));
       this.active++;
       this._fetch(job)
         .then(job.resolve, job.reject)

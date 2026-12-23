@@ -5,14 +5,27 @@
 // visible from the camera at the nearest point of its cube, or when the cube
 // is large on screen.  Wanted nodes are loaded best-first under a point
 // budget; nodes that stay unwanted are evicted least recently used first.
+//
+// A tile holds far more stars than the ones that made it wanted, and its
+// neighbour may not be loaded at all, so drawing everything that is loaded
+// can outline the tile cubes.  A layer made with `cut` therefore keeps
+// `shown`: the faintest apparent magnitude for which every star around the
+// camera is loaded.  Shaders draw nothing fainter, which makes the picture
+// depend on the stars alone and never on which tiles happen to be in memory.
+// Without `cut` (the viewer's choice today) everything loaded is drawn.
 
 import { decodeTile, distToBox, keyBounds } from './tiles.js';
 import { Fetcher } from './fetcher.js';
 
 const MAG_MARGIN = 0.75;
+// Tiles outside the view are fetched after the ones in it (in magnitudes of priority).
+const OUT_OF_VIEW = 2.5;
+// How fast `shown` follows its goal, in magnitudes per second.
+const SHOWN_RISE = 6;
+const SHOWN_FALL = 10;
 
 export class LayerLOD {
-  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget }) {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget, cut = true }) {
     this.name = name;
     this.meta = meta;
     this.fetcher = fetcher;
@@ -29,9 +42,18 @@ export class LayerLOD {
     this.visibleNodes = 0;
     this.nearest = Infinity;
     this.pending = 0;
+    this.skipped = 0; // wanted tiles left out because the point budget is spent
     this.missing = 0; // wanted tiles not loaded yet (on their way, or failed and to be retried)
     this.remaining = 0; // objects in view that are not drawn but would be at maxMag
     this.frame = 0;
+    this.lastUpdate = 0;
+    // cut = false draws whatever is loaded.  That is right for a layer sorted by apparent
+    // brightness (the sky from Earth): its tiles arrive brightest first and each one holds
+    // only stars of about the same brightness, so there are no blocks to hide.
+    this.cut = cut;
+    this.shown = cut ? magLimit() + MAG_MARGIN : Infinity; // faintest magnitude drawn
+    this.uShown = { value: cut ? this.shown : 1e9 };
+    this.fresh = true; // not on screen last frame
     const root = this._node('r', meta.root_hash, meta.root_min_absmag ?? -30, meta.count);
     root.pinned = true;
   }
@@ -52,11 +74,12 @@ export class LayerLOD {
     const d = distToBox(cam, node.center, node.half);
     const m = node.minAbsmag + 5 * Math.log10(Math.max(d, 1e-9) / 10);
     const size = node.half / Math.max(d, 1e-9);
-    return { d, m, size };
+    return { d, m, size, pri: m - 3 * Math.log2(1 + size) };
   }
 
   // cull(center, half) -> false skips a cube that is outside the view (telescope mode).
-  update(cam, now, cull = null) {
+  // inView(center, half) -> false only lowers the fetch priority of a cube outside the view.
+  update(cam, now, cull = null, inView = null) {
     this.frame++;
     const limit = this.magLimit() + MAG_MARGIN;
     const maxLimit = this.maxMag() + MAG_MARGIN;
@@ -64,26 +87,52 @@ export class LayerLOD {
     const root = this.nodes.get('r');
     const wanted = [];
     let points = 0;
-    // Best-first expansion (smallest apparent magnitude first).
-    const open = [{ node: root, m: -Infinity }];
+    // Best-first expansion, strictly by the apparent magnitude of a cube's brightest star:
+    // under a tight budget that spends the points where they deepen the whole view evenly.
+    const open = [{ node: root, pri: -Infinity, m: -Infinity, mFar: -Infinity, seen: true }];
+    let full = false;
     let nearest = Infinity;
     let pending = 0;
+    let skipped = 0;
+    // Completeness: the faintest magnitude with nothing missing, at rest (complete) and
+    // counting what is still on its way (arriving).
+    let complete = limit;
+    let arriving = Infinity;
     while (open.length) {
       let bi = 0;
-      for (let i = 1; i < open.length; i++) if (open[i].m < open[bi].m) bi = i;
-      const { node } = open[bi];
+      for (let i = 1; i < open.length; i++) {
+        if (open[i].m < open[bi].m || (open[i].m === open[bi].m && open[i].pri < open[bi].pri)) bi = i;
+      }
+      const { node, pri, m, mFar, seen } = open[bi];
       open[bi] = open[open.length - 1];
       open.pop();
       node.lastWanted = now;
+      if (full && node.state === 'new') {
+        // Not worth fetching while the budget is spent, but it is a gap all the same.
+        skipped++;
+        remaining += node.subtreeCount;
+        if (mFar < complete) complete = mFar;
+        continue;
+      }
       if (node.state !== 'loaded') {
-        if (node.state === 'new') this._load(node, node.priority);
-        if (node.state === 'loading') pending++;
+        const fetchPri = seen ? pri : pri + OUT_OF_VIEW;
+        if (node.state === 'new') this._load(node, fetchPri);
+        if (node.state === 'loading') {
+          pending++;
+          this.fetcher.prioritise(this.name, node.key, fetchPri);
+          if (seen && m < arriving) arriving = m;
+        }
         missing++;
         remaining += node.subtreeCount;
         continue;
       }
-      if (points + node.tile.count > this.budget && node !== root) {
+      if (node !== root && (full || points + node.tile.count > this.budget)) {
+        // Over budget: this cube's stars stay hidden, so nothing as faint may be drawn
+        // anywhere, and every cube after it (all fainter) would be wasted.
+        full = true;
+        skipped++;
         remaining += node.subtreeCount;
+        if (mFar < complete) complete = mFar;
         continue;
       }
       points += node.tile.count;
@@ -96,13 +145,32 @@ export class LayerLOD {
         if (cull && !cull(child.center, child.half)) continue;
         const s = this._score(child, cam);
         if (s.m < limit || s.size > this.sizeFactor) {
-          child.priority = s.m - 3 * Math.log2(1 + s.size);
-          open.push({ node: child, m: child.priority });
+          child.priority = s.pri;
+          // A skipped cube around the camera could hold anything; judge it from a little way off.
+          const mFar = child.minAbsmag + 5 * Math.log10(Math.max(s.d, child.half / 4, 1e-9) / 10);
+          open.push({ node: child, pri: s.pri, m: s.m, mFar, seen: !inView || inView(child.center, child.half) });
         } else if (s.m < maxLimit) remaining += child.subtreeCount;
       }
     }
     if (this.frame % 10 === 0) this.nearest = nearest;
     this.pending = pending;
+    this.skipped = skipped;
+
+    // Tiles still loading never pull `shown` down (that would blink the whole sky while
+    // flying); they only stop it rising past them, so new depth appears everywhere at once.
+    if (this.cut) {
+      // Coming (back) on screen, draw what is there at once and let the rest catch up.
+      if (this.fresh) this.shown = limit;
+      const goal = Math.min(complete, Math.max(arriving, this.shown));
+      const dt = Math.min(0.1, Math.max(0, (now - this.lastUpdate) / 1000));
+      if (goal > this.shown) this.shown = Math.min(goal, this.shown + SHOWN_RISE * dt);
+      else this.shown = Math.max(goal, this.shown - SHOWN_FALL * dt);
+      this.uShown.value = this.shown;
+      // Loaded but not yet shown counts as still loading (for the loading bar).
+      if (!missing && !skipped && this.shown < limit - 0.01) missing = 1;
+    }
+    this.fresh = false;
+    this.lastUpdate = now;
     this.missing = missing;
     this.remaining = remaining;
 
@@ -131,15 +199,47 @@ export class LayerLOD {
     });
   }
 
-  // Hide every tile without loading or evicting anything (the layer is off for now).
-  hide() {
+  // Hide every tile without loading anything (the layer is off for now).  Most of its
+  // memory is given back.
+  hide(now) {
     for (const n of this.nodes.values()) {
       if (n.mesh) n.mesh.visible = false;
       n.fade = 0;
     }
+    this.fresh = true;
+    if (this.loadedPoints > this.budget / 4) this._evict(new Set(), now, this.budget / 4);
     this.visiblePoints = 0;
     this.visibleNodes = 0;
-    this.pending = this.missing = this.remaining = 0;
+    this.pending = this.skipped = this.missing = this.remaining = 0;
+  }
+
+  // Fetch what a view from `cam` will need without showing it: called with the end point
+  // of a flight, so the destination is already loading while the camera is on its way.
+  // `after` puts these downloads behind everything else that is waiting.
+  preload(cam, now, budget = this.budget / 2, after = 0) {
+    const limit = this.magLimit() + MAG_MARGIN;
+    // Behind everything else means behind it all, the cube around the camera included.
+    const place = (p) => (after ? after + Math.min(40, Math.max(p, -40)) : p);
+    const open = [{ node: this.nodes.get('r'), pri: place(-Infinity) }];
+    let points = 0;
+    while (open.length && points < budget) {
+      let bi = 0;
+      for (let i = 1; i < open.length; i++) if (open[i].pri < open[bi].pri) bi = i;
+      const { node, pri } = open[bi];
+      open[bi] = open[open.length - 1];
+      open.pop();
+      node.lastWanted = now; // keeps it from being cancelled or evicted before arrival
+      if (node.state !== 'loaded') {
+        if (node.state === 'new') this._load(node, pri);
+        else if (node.state === 'loading') this.fetcher.prioritise(this.name, node.key, pri);
+        continue;
+      }
+      points += node.tile.count;
+      for (const child of node.children) {
+        const s = this._score(child, cam);
+        if (s.m < limit || s.size > this.sizeFactor) open.push({ node: child, pri: place(s.pri) });
+      }
+    }
   }
 
   _nearestIn(node, cam, best) {
@@ -163,7 +263,7 @@ export class LayerLOD {
         node.tile = tile;
         node.children = tile.children.map((c) => this._node(node.key + c.digit, c.hash, c.minAbsmag, c.count));
         if (tile.count) {
-          node.mesh = this.buildMesh(tile, this.shared);
+          node.mesh = this.buildMesh(tile, this.shared, this);
           node.mesh.visible = false;
           this.scene.add(node.mesh);
         }
@@ -180,13 +280,13 @@ export class LayerLOD {
       });
   }
 
-  _evict(wantedSet, now) {
+  _evict(wantedSet, now, target = this.budget) {
     const cands = [...this.nodes.values()].filter(
       (n) => n.state === 'loaded' && !n.pinned && !wantedSet.has(n) && now - n.lastWanted > 5000,
     );
     cands.sort((a, b) => a.lastWanted - b.lastWanted || b.key.length - a.key.length);
     for (const n of cands) {
-      if (this.loadedPoints <= this.budget) break;
+      if (this.loadedPoints <= target) break;
       this._unload(n);
     }
   }
