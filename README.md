@@ -41,9 +41,18 @@ extended objects) is a sparse octree:
   screen. Anything it skips would have been invisible anyway, so the result
   looks the same as rendering everything.
 * Loading is best first under a point budget sized from the device's memory.
-  The loaded depth (magnitude limit) starts near naked eye and keeps growing
-  while the view is idle and the frame rate holds; it backs off if frames get
-  slow. Unused tiles are evicted least recently used first.
+  The loaded depth (magnitude limit) starts near naked eye and grows as soon as
+  the previous step has arrived and the frame rate holds, in big steps while the
+  budget is mostly empty; it backs off if frames get slow or the budget is
+  spent. Tiles in view are fetched before the rest of the sky, and a flight
+  starts fetching what its destination needs when it takes off. Unused tiles
+  are evicted least recently used first.
+* A tile holds far more stars than the ones that made it worth fetching, and
+  the tile next to it may not be loaded. So stars are drawn only down to the
+  magnitude for which everything around the camera is loaded: the picture
+  depends on the stars alone, and the cubes of loaded tiles never show, also
+  from far outside. The star count on the status chip uses the same rule as the
+  shader, so it is the number of stars actually drawn on screen.
 * Tiles are kept in the browser (IndexedDB, keyed by content hash, up to half
   the site's storage quota or 8 GB), so reloads and unchanged tiles in new builds
   come from disk. While idle, the viewer prefetches tiles into that cache, best
