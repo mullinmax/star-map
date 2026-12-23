@@ -173,6 +173,15 @@ What gets downloaded when:
   `STARMAP_REFRESH_DAYS`.
 * A scheduled run where nothing changed skips the rebuild.
 
+Upgrading: when a new collector version changes the database format (as the
+brightness index for views from Earth did), it rebuilds from the staged
+catalogues as soon as it starts, before fetching anything, and downloads
+nothing again. The web app keeps serving the old build until the new one is
+complete, then switches to it within seconds without a restart. The old build
+stays on disk until the build after that (`STARMAP_KEEP_BUILDS`), so during and
+after the rebuild the disk holds the staging data, both builds and, while it
+runs, the build's working copy under `work/`.
+
 Gaia is fetched in whole-magnitude bands (G 3 to 12, 12 to 13, 13 to 14, ...),
 each split into sky chunks that resume where they stopped. Raising
 `STARMAP_GAIA_MAG_LIMIT` only downloads the new fainter bands, and lowering it

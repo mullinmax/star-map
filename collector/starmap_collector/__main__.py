@@ -15,7 +15,7 @@ import time
 import traceback
 
 from . import sources
-from .build import build, build_age_hours
+from .build import build, build_age_hours, build_is_outdated
 from .config import Config
 from .net import session
 from .schema import Staging
@@ -137,9 +137,12 @@ def main(argv=None) -> int:
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
 
     while True:
-        if args.command == "run" and cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours:
+        stale = cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours
+        if args.command == "run" and (stale or build_is_outdated(cfg)):
             # Publish what is already staged before a possibly days long download starts
-            # (skipped automatically when nothing changed since the live build).
+            # (skipped automatically when nothing changed since the live build).  After an
+            # upgrade that changed the build format this happens at once, whatever the age
+            # of the live build, which keeps being served until the new one is ready.
             log.info("publishing already staged data before fetching")
             try:
                 build(cfg)
