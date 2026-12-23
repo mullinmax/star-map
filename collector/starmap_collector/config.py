@@ -28,9 +28,10 @@ class Config:
     data_dir: Path = field(default_factory=lambda: Path(_env("STARMAP_DATA", "/data")))
     sources: list[str] = field(default_factory=lambda: _list("STARMAP_SOURCES", DEFAULT_SOURCES))
 
-    # Refetch sources that change over time (the exoplanet archive) when older than this.
+    # Refetch sources that change over time (the exoplanet archive) when older than this;
+    # yearly by default, because every refresh also rebuilds the whole database.
     # Fixed releases (Gaia DR3, HYG, OpenNGC, GLADE+) are only refetched when their settings change.
-    refresh_days: float = field(default_factory=lambda: float(_env("STARMAP_REFRESH_DAYS", "30")))
+    refresh_days: float = field(default_factory=lambda: float(_env("STARMAP_REFRESH_DAYS", "365")))
     # 0 = run once and exit; otherwise rerun the whole pipeline every N hours.
     schedule_hours: float = field(default_factory=lambda: float(_env("STARMAP_SCHEDULE_HOURS", "0")))
 

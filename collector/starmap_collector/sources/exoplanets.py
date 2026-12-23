@@ -19,7 +19,8 @@ FROM pscomppars
 """
 
 
-# The archive gains planets every week, so this small table is refreshed every STARMAP_REFRESH_DAYS.
+# The archive gains planets every week, but picking them up once a year is enough: a refresh
+# also rebuilds the whole database.  See STARMAP_REFRESH_DAYS.
 STATIC = False
 
 

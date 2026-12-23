@@ -140,6 +140,19 @@ def test_static_and_refreshing_sources(tmp_path, monkeypatch):
     assert cli.needs_fetch(cfg, "solar", solar, st3) == "settings changed"
 
 
+def test_changing_sources_refresh_yearly_by_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("STARMAP_DATA", str(tmp_path))
+    monkeypatch.delenv("STARMAP_REFRESH_DAYS", raising=False)
+    cfg = Config()
+    st = Staging(cfg.staging_dir, "exoplanets")
+    st.mark_complete({})
+    exo = sources.get("exoplanets")
+    monkeypatch.setattr(Staging, "age_days", lambda self: 360.0)
+    assert cli.needs_fetch(cfg, "exoplanets", exo, st) is None
+    monkeypatch.setattr(Staging, "age_days", lambda self: 366.0)
+    assert cli.needs_fetch(cfg, "exoplanets", exo, st)
+
+
 def test_unchanged_staging_skips_rebuild(tmp_path, monkeypatch):
     cfg, _ = _setup(tmp_path, monkeypatch, 4)
     cli.fetch_all(cfg)
