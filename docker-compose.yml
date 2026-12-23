@@ -19,10 +19,10 @@ services:
       STARMAP_GAIA_USER: ${STARMAP_GAIA_USER:-}
       STARMAP_GAIA_PASSWORD: ${STARMAP_GAIA_PASSWORD:-}
       # Check weekly. Fixed catalogues are never re-downloaded on a schedule (only when
-      # their settings change); the small exoplanet table refreshes every STARMAP_REFRESH_DAYS,
+      # their settings change); the small exoplanet table refreshes once a year (STARMAP_REFRESH_DAYS),
       # and the rebuild is skipped when nothing changed. Raising the Gaia limit only fetches the new bands.
       STARMAP_SCHEDULE_HOURS: ${STARMAP_SCHEDULE_HOURS:-168}
-      STARMAP_REFRESH_DAYS: ${STARMAP_REFRESH_DAYS:-30}
+      STARMAP_REFRESH_DAYS: ${STARMAP_REFRESH_DAYS:-365}
 
   web:
     image: ghcr.io/mullinmax/star-map-web:latest
