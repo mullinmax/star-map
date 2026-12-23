@@ -377,6 +377,14 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   flex: none; max-width: 100%; font-size: 12.5px; color: var(--text); pointer-events: auto; white-space: nowrap; min-width: 0;
   transition: border-color 150ms, background-color 150ms;
 }
+/* Star loading bar along the lower edge of the status chip; it fills, then fades away. */
+#hud { position: relative; }
+#hud-load {
+  position: absolute; left: 14px; right: 14px; bottom: 2px; height: 3px; border-radius: 2px; overflow: hidden;
+  background: rgba(150, 180, 230, .25); transition: opacity 500ms;
+}
+#hud-load.done { opacity: 0; transition-delay: 700ms; }
+#hud-load i { display: block; height: 100%; border-radius: 2px; background: var(--accent); transform: scaleX(0); transform-origin: 0 50%; transition: transform 400ms var(--ease); }
 #hud[aria-expanded=true] { border-color: rgba(122, 167, 255, .6); background: var(--glass-strong); }
 @media (hover: hover) { #hud:hover { border-color: rgba(150, 180, 230, .4); } }
 .chip .stat { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
@@ -384,7 +392,6 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 .chip .stat:first-child .ic { color: var(--warm); }
 .chip b { font-weight: 500; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
 .chip .near b { max-width: 120px; }
-.chip .spin { width: 12px; height: 12px; margin-left: -4px; }
 .chip.warm { padding: 0 2px 0 0; gap: 0; border-color: rgba(255, 208, 138, .35); color: var(--warm); }
 .chip.warm button { display: inline-flex; align-items: center; gap: 6px; height: 100%; }
 .chip.warm .ic { color: var(--warm); }
@@ -431,7 +438,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   #dock { gap: 0; top: 50%; transform: translateY(-50%); }
   #dock #help-toggle { margin-top: 0; }
   #dock #help-toggle::before { display: none; }
-  #dock button { height: min(var(--tap), calc((100dvh - var(--safe-t) - var(--safe-b) - 24px) / 5)); }
+  #dock button { height: min(var(--tap), calc((100dvh - var(--safe-t) - var(--safe-b) - 24px) / 6)); }
   #top { width: min(300px, 40vw); }
   .sheet-head { min-height: 52px; padding-top: 4px; padding-bottom: 4px; }
   #info { max-height: 100%; }
@@ -499,6 +506,9 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
   /* The chip stays slim; its touch area is a full size target. */
   #hud::before { content: ""; position: absolute; inset: -7px -4px; }
   .chip .near b { max-width: 84px; }
+  /* While flying the speed needs the room; only the system's name may be cut short. */
+  .chip .stat:not(.near) { flex: none; }
+  .chip [data-icon=speed]:not([hidden]) ~ #hud-share .unit { display: none; }
   #date-chip-clear { height: 24px !important; width: 24px; }
   .pop { top: calc(var(--safe-t) + 98px); bottom: auto; transform-origin: 20px 0; }
   #scale {
@@ -511,7 +521,7 @@ input[type=datetime-local]::-webkit-calendar-picker-indicator { filter: invert(.
 
 @media (max-width: 350px) {
   .chip { gap: 8px; }
-  .chip .near { display: none; }
+  .chip .near, .chip [data-icon=speed] { display: none; }
   .stats { gap: 4px; }
   .sheet-body { padding-left: 10px; padding-right: 10px; }
 }

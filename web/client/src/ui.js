@@ -3,6 +3,7 @@
 
 import * as THREE from 'three';
 import { icon, mountIcons } from './icons.js';
+import { formatShare } from './coverage.js';
 
 const PC_PER_AU = 4.84813681109536e-6;
 const LY_PER_PC = 3.261563777;
@@ -580,6 +581,32 @@ export function setupUI() {
       setText($('scale-label'), n.label);
       setText($('scale-ref'), refName ? `at ${refName}, ${formatDistance(depthPc)} away` : `${formatDistance(depthPc)} away`);
     },
+    // Share of the whole sky on screen (0 to 1).
+    skyShare(fraction) {
+      const text = formatShare(fraction);
+      setText($('hud-share').querySelector('b'), text);
+      setText($('pop-share'), text);
+    },
+    // Share of the stars this view will show that are drawn (0 to 1, 1 = nothing more to come).
+    // The bar fills up and then fades, so no bar means no need to wait.
+    loadProgress(fraction) {
+      const pct = Math.floor(fraction * 100);
+      if (pct === ui._loadPct) return;
+      ui._loadPct = pct;
+      const bar = $('hud-load');
+      bar.classList.toggle('done', pct === 100);
+      bar.setAttribute('aria-valuenow', pct);
+      bar.firstElementChild.style.transform = `scaleX(${pct / 100})`;
+      setText($('pop-drawn'), `${pct}%`);
+      setText($('pop-drawn-c'), pct === 100 ? 'of visible stars drawn' : 'of visible stars drawn, more coming');
+    },
+    // Which of the two views is lit in the dock.
+    viewMode(fromEarth) {
+      for (const [id, on] of [['sky-btn', fromEarth], ['space-btn', !fromEarth]]) {
+        $(id).classList.toggle('active', on);
+        $(id).setAttribute('aria-pressed', String(on));
+      }
+    },
     status(msg) {
       const el = $('status');
       $('status-text').textContent = msg;
@@ -595,7 +622,6 @@ export function setupUI() {
       setText($('hud-stars').querySelector('b'), h.onScreen.toLocaleString('en-US'));
       $('hud-near').hidden = !h.system;
       if (h.system) setText($('hud-near').querySelector('b'), h.system);
-      $('hud-busy').hidden = !h.loading;
       hudBtn.dataset.tip = `${h.position} from the Sun${h.still ? '' : `, moving ${h.speed}`}, ${h.onScreen.toLocaleString('en-US')} stars on screen`;
       lastHud = h;
       if (!pop.hidden) fillPop(h);
@@ -657,18 +683,23 @@ export function setupUI() {
       // Labels rarely move between frames once the camera rests: skip the DOM work then.
       if (html !== ui._labels) layer.innerHTML = ui._labels = html;
     },
-    saveView(controls) {
+    // The URL holds a place in space and a direction, or only a direction when looking from Earth.
+    saveView(controls, fromEarth) {
       const p = controls.position.map((x) => x.toPrecision(10)).join(',');
       const q = controls.quat.toArray().map((x) => x.toFixed(5)).join(',');
-      history.replaceState(null, '', `#p=${p};q=${q}`);
+      history.replaceState(null, '', fromEarth ? `#q=${q}` : `#p=${p};q=${q}`);
     },
+    // 'space', 'earth' or null: what the URL describes.
     restoreView(controls) {
-      const m = location.hash.match(/p=([^;]+);q=([^;]+)/);
-      if (!m) return;
-      const p = m[1].split(',').map(Number);
+      const m = location.hash.match(/^#(?:p=([^;]+);)?q=([^;]+)/);
+      if (!m) return null;
+      const p = m[1]?.split(',').map(Number);
       const q = m[2].split(',').map(Number);
-      if (p.length === 3 && p.every(Number.isFinite)) controls.position = p;
-      if (q.length === 4 && q.every(Number.isFinite)) controls.quat.fromArray(q).normalize();
+      const ok = (v, n) => v.length === n && v.every(Number.isFinite);
+      if (!ok(q, 4) || (p && !ok(p, 3))) return null;
+      controls.quat.fromArray(q).normalize();
+      if (p) controls.position = p;
+      return p ? 'space' : 'earth';
     },
   };
 

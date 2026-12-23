@@ -12,7 +12,7 @@ import { Fetcher } from './fetcher.js';
 const MAG_MARGIN = 0.75;
 
 export class LayerLOD {
-  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, sizeFactor, budget }) {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget }) {
     this.name = name;
     this.meta = meta;
     this.fetcher = fetcher;
@@ -20,6 +20,7 @@ export class LayerLOD {
     this.buildMesh = buildMesh;
     this.shared = shared;
     this.magLimit = magLimit; // () => number
+    this.maxMag = maxMag; // () => the limit once everything has loaded
     this.sizeFactor = sizeFactor;
     this.budget = budget;
     this.nodes = new Map();
@@ -28,6 +29,8 @@ export class LayerLOD {
     this.visibleNodes = 0;
     this.nearest = Infinity;
     this.pending = 0;
+    this.missing = 0; // wanted tiles not loaded yet (on their way, or failed and to be retried)
+    this.remaining = 0; // objects in view that are not drawn but would be at maxMag
     this.frame = 0;
     const root = this._node('r', meta.root_hash, meta.root_min_absmag ?? -30, meta.count);
     root.pinned = true;
@@ -56,6 +59,8 @@ export class LayerLOD {
   update(cam, now, cull = null) {
     this.frame++;
     const limit = this.magLimit() + MAG_MARGIN;
+    const maxLimit = this.maxMag() + MAG_MARGIN;
+    let missing = 0, remaining = 0;
     const root = this.nodes.get('r');
     const wanted = [];
     let points = 0;
@@ -73,9 +78,14 @@ export class LayerLOD {
       if (node.state !== 'loaded') {
         if (node.state === 'new') this._load(node, node.priority);
         if (node.state === 'loading') pending++;
+        missing++;
+        remaining += node.subtreeCount;
         continue;
       }
-      if (points + node.tile.count > this.budget && node !== root) continue;
+      if (points + node.tile.count > this.budget && node !== root) {
+        remaining += node.subtreeCount;
+        continue;
+      }
       points += node.tile.count;
       wanted.push(node);
       if (node.tile.count && this.frame % 10 === 0) {
@@ -88,11 +98,13 @@ export class LayerLOD {
         if (s.m < limit || s.size > this.sizeFactor) {
           child.priority = s.m - 3 * Math.log2(1 + s.size);
           open.push({ node: child, m: child.priority });
-        }
+        } else if (s.m < maxLimit) remaining += child.subtreeCount;
       }
     }
     if (this.frame % 10 === 0) this.nearest = nearest;
     this.pending = pending;
+    this.missing = missing;
+    this.remaining = remaining;
 
     // Show wanted, hide the rest, evict stale nodes over budget.
     const wantedSet = new Set(wanted);
@@ -127,7 +139,7 @@ export class LayerLOD {
     }
     this.visiblePoints = 0;
     this.visibleNodes = 0;
-    this.pending = 0;
+    this.pending = this.missing = this.remaining = 0;
   }
 
   _nearestIn(node, cam, best) {

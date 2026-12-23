@@ -12,7 +12,9 @@ import { SystemView, estimateRadiusRsun } from './system.js';
 import { keyForPoint, FLAG_HAS_PLANETS } from './tiles.js';
 import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
-import { createGround, earthPosition, observerFrame } from './sky.js';
+import { createGround, earthPosition, icrsToGal, observerFrame } from './sky.js';
+import { skyFraction } from './coverage.js';
+import { LoadProgress } from './progress.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
 import { setupNav } from './nav.js';
 import { azAlt, quatFromAzAlt } from './gyro.js';
@@ -115,7 +117,7 @@ async function main() {
   if (meta.layers.stars) {
     layers.stars = new LayerLOD({
       name: 'stars', meta: meta.layers.stars, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
     });
   }
 
@@ -126,7 +128,7 @@ async function main() {
   if (meta.layers.sky) {
     layers.sky = new LayerLOD({
       name: 'sky', meta: meta.layers.sky, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET / 2,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET / 2,
     });
   }
   const fromEarth = () => !!(observer || earthView);
@@ -140,10 +142,17 @@ async function main() {
   const controls = new FlightControls(camera, renderer.domElement);
   controls.onFovChange = resize;
 
-  // Start a few AU above the Sun looking towards the galactic centre, unless the URL says otherwise.
+  // The 3D view starts a few AU above the Sun looking towards the galactic centre.
   controls.position = [0, -2.5e-5, 1.2e-5];
   controls.lookAt([8178, 0, 0]);
-  ui.restoreView(controls);
+  // Where "3D" goes: that spot, or the last place in space before looking from Earth.
+  let spaceView = { pos: [...controls.position], quat: controls.quat.clone() };
+  const rememberSpace = () => {
+    if (!fromEarth() && !controls.flight) spaceView = { pos: [...controls.position], quat: controls.quat.clone() };
+  };
+  // The app opens looking out from Earth (see openEarthView) unless the URL names a place in space.
+  const restored = ui.restoreView(controls);
+  controls.fovZoom = restored !== 'space';
 
   let simTime = ui.simTime();
   const objectCache = new Map();
@@ -191,8 +200,8 @@ async function main() {
 
   async function getSun() {
     const res = await fetch('/api/search?q=sun').then((r) => r.json()).catch(() => null);
-    const hit = res?.results.find((r) => r.source === 'solar');
-    return hit ? getObject(hit.layer, hit.node, hit.i) : null;
+    const hit = res?.results?.find((r) => r.source === 'solar');
+    return hit ? getObject(hit.layer, hit.node, hit.i).catch(() => null) : null;
   }
 
   // Home: back to the Sun, framed to show the planets.
@@ -215,11 +224,12 @@ async function main() {
   scene.add(ground);
   let observer = null; // {lat, lon, pos}
   const skyBtn = document.getElementById('sky-btn');
+  const spaceBtn = document.getElementById('space-btn');
   // keepView: the date changed while standing here, so keep facing the same compass
   // direction and height above the horizon (the ground does not move, the sky does).
   function placeObserver(keepView = false) {
     if (!observer) return;
-    const view = keepView && observer.frame ? azAlt(controls.quat, observer.frame) : { az: 180, alt: 25 };
+    const view = (keepView && observer.frame && azAlt(controls.quat, observer.frame)) || { az: 180, alt: 25 };
     const frame = observerFrame(observer.lat, observer.lon, simTime);
     const { zenith, north } = frame;
     observer.frame = frame;
@@ -234,7 +244,6 @@ async function main() {
     ground.material.uniforms.uZenith.value.copy(zenith);
     ground.material.uniforms.uNorth.value.copy(north);
     ground.visible = true;
-    skyBtn.classList.add('active');
   }
   function leaveObserver() {
     observer = null;
@@ -245,29 +254,44 @@ async function main() {
       resize();
     }
     ground.visible = false;
-    skyBtn.classList.remove('active');
   }
-  skyBtn.addEventListener('click', () => {
-    if (observer) return leaveObserver();
+  // Stand at the user's location.  `keepView` keeps facing the same part of the sky if it is up.
+  function standAt(coords, sun, keepView = false) {
+    rememberSpace();
     leaveEarthView();
-    if (!navigator.geolocation) return ui.status('Location is not available in this browser');
+    selected = null;
+    ui.showObject(null);
+    observer = { lat: coords.latitude, lon: coords.longitude, sun };
+    if (keepView) {
+      const frame = observerFrame(observer.lat, observer.lon, simTime);
+      if (azAlt(controls.quat, frame).alt > 0) observer.frame = frame;
+    }
+    placeObserver(keepView);
+  }
+  const locate = () =>
+    new Promise((resolve, reject) => {
+      if (!navigator.geolocation) return reject(new Error('Location is not available in this browser'));
+      navigator.geolocation.getCurrentPosition((pos) => resolve(pos.coords), (err) => reject(new Error(`Could not get your location: ${err.message}`)), {
+        enableHighAccuracy: false, timeout: 15000, maximumAge: 600000,
+      });
+    });
+  skyBtn.addEventListener('click', async () => {
+    if (observer) return placeObserver(); // already there: face south again
+    let problem = '';
     ui.status('Finding your location...');
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        ui.status('');
-        const sun = await getSun();
-        if (!sun) return ui.status('The Sun is missing from the data, so Earth cannot be placed');
-        selected = null;
-        ui.showObject(null);
-        observer = { lat: pos.coords.latitude, lon: pos.coords.longitude, sun };
-        placeObserver();
-      },
-      (err) => {
-        ui.status(`Could not get your location: ${err.message}`);
-        setTimeout(() => ui.status(''), 4000);
-      },
-      { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 },
-    );
+    try {
+      const coords = await locate();
+      const sun = await getSun();
+      if (sun) standAt(coords, sun);
+      else problem = 'The Sun is missing from the data, so Earth cannot be placed';
+    } catch (err) {
+      problem = err.message;
+    }
+    ui.status(problem);
+    if (!problem) return;
+    setTimeout(() => ui.status(''), 4000);
+    // Without a location there is no horizon, but the sky from Earth still works.
+    if (!fromEarth()) openEarthView(await earthNow());
   });
   // Star groups, and their "From Earth" view: looking out from the centre of the Earth
   // with no ground, scroll zooming like a telescope until the camera moves away.
@@ -283,29 +307,60 @@ async function main() {
       resize();
     }
   }
+  async function earthNow() {
+    const sun = await getSun();
+    return sun ? earthPosition(sun, simTime) : [0, 0, 0];
+  }
+  function enterEarthView(pos) {
+    earthView = { pos: [...pos] };
+    controls.fovZoom = true;
+    controls.maxFov = Math.max(60, camera.fov);
+  }
+  // The sky from Earth at once, without a flight: straight away from the Sun (the middle of
+  // the midnight sky) with celestial north up, or in the direction `quat` looks.
+  function openEarthView(pos, quat = null) {
+    rememberSpace();
+    selected = null;
+    ui.showObject(null);
+    controls.flight = null;
+    controls.target = null;
+    controls.position = [...pos];
+    if (quat) controls.quat.copy(quat);
+    else {
+      // The Sun sits at the origin, so Earth's own position points away from it.
+      const away = new THREE.Vector3(...pos).normalize();
+      if (!away.lengthSq()) away.set(1, 0, 0);
+      controls.quat.setFromRotationMatrix(new THREE.Matrix4().lookAt(new THREE.Vector3(), away, icrsToGal([0, 0, 1])));
+    }
+    enterEarthView(pos);
+  }
+  function flyToView(v) {
+    rememberSpace();
+    if (observer) leaveObserver();
+    selected = null;
+    ui.showObject(null);
+    controls.flyToView({
+      ...v,
+      onDone: () => {
+        if (v.earthView) enterEarthView(v.pos);
+        // No zoom distance of its own: speed and scroll follow the surroundings again.
+        else if (!v.target) controls.zoomDist = null;
+      },
+    });
+    controls.flight.toEarth = v.earthView;
+    leaveEarthView();
+  }
+  spaceBtn.addEventListener('click', () => {
+    if (!fromEarth() && !controls.flight?.toEarth) return;
+    // With a star group on show, 3D means that group from the side.
+    if (groups.active) groups.view3D();
+    else flyToView({ ...spaceView, fov: 60 });
+  });
   const groups = new StarGroups(scene, {
     build: meta.build,
     camera,
-    async earthPosition() {
-      const sun = await getSun();
-      return sun ? earthPosition(sun, simTime) : [0, 0, 0];
-    },
-    flyToView(v) {
-      if (observer) leaveObserver();
-      selected = null;
-      ui.showObject(null);
-      controls.flyToView({
-        ...v,
-        onDone: v.earthView
-          ? () => {
-              earthView = { pos: [...v.pos] };
-              controls.fovZoom = true;
-              controls.maxFov = Math.max(60, camera.fov);
-            }
-          : null,
-      });
-      leaveEarthView();
-    },
+    earthPosition: earthNow,
+    flyToView,
     async select(ref, fly) {
       const obj = await getObject(ref.layer, ref.node, ref.i);
       if (obj) select(obj, fly);
@@ -334,6 +389,15 @@ async function main() {
   ui.onDateChange = () => {
     simTime = ui.simTime();
     placeObserver(true);
+    // Earth moves along its orbit; so does the view from it.
+    if (earthView) {
+      const view = earthView;
+      earthNow().then((pos) => {
+        if (earthView !== view || controls.flight) return;
+        controls.position = [...pos];
+        view.pos = pos;
+      });
+    }
   };
 
   // Stars on screen (for the HUD).
@@ -553,6 +617,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- loop
+  const progress = new LoadProgress();
   let last = performance.now();
   let lastSlow = 0;
   let lastExposure = 0;
@@ -594,8 +659,10 @@ async function main() {
     controls.nearest = Number.isFinite(nearest) ? nearest : Math.max(1, Math.hypot(...controls.position) * 0.1);
     controls.update(dt);
     const cam = controls.position;
+    ui.skyShare(skyFraction(camera.fov, camera.aspect, controls.quat, ground.visible ? ground.material.uniforms.uZenith.value : null));
     if (observer && Math.hypot(cam[0] - observer.pos[0], cam[1] - observer.pos[1], cam[2] - observer.pos[2]) > 1e-6) leaveObserver();
     if (earthView && Math.hypot(cam[0] - earthView.pos[0], cam[1] - earthView.pos[1], cam[2] - earthView.pos[2]) > 1e-6) leaveEarthView();
+    ui.viewMode(fromEarth());
     groups.update(cam);
     // Every shader draws relative to the camera, so this must follow the camera each frame.
     {
@@ -621,6 +688,10 @@ async function main() {
       if (name === 'sky' && !fromEarth()) lod.hide();
       else lod.update(cam, now, cull);
     }
+    // Stars drawn out of those this view will end up with (the depth stops growing at 90% of the budget).
+    ui.loadProgress(progress.update(now, shared.uLoadLimit.value, [layers.stars, layers.sky].filter(Boolean).map((l) => ({
+      shown: l.visiblePoints, remaining: l.remaining, missing: l.missing, target: l.budget * 0.9,
+    }))));
     if (!layers.stars?.pending && !layers.extended?.pending) prefetcher.tick();
     milkyWay.update(cam, camera);
     if (ground.visible) ground.update(camera);
@@ -679,7 +750,7 @@ async function main() {
         simTime,
         system: system.active ? system.object.name : null,
       });
-      ui.saveView(controls);
+      ui.saveView(controls, fromEarth());
       if (controls.fovZoom) {
         ui.scale(1, camera.fov, '', true);
       } else if (selected) {
@@ -690,7 +761,23 @@ async function main() {
     }
     requestAnimationFrame(frame);
   }
+  if (restored !== 'space') {
+    openEarthView(await earthNow(), restored === 'earth' ? controls.quat : null);
+    standIfAllowed();
+  }
+  last = performance.now();
   requestAnimationFrame(frame);
+  // Where the browser already shares the location, open on the ground with the horizon.
+  // Never ask on load: the first visit gets the whole sky, and the sky button asks.
+  async function standIfAllowed() {
+    const opened = earthView, quat = controls.quat.clone();
+    const allowed = await navigator.permissions?.query({ name: 'geolocation' }).catch(() => null);
+    if (allowed?.state !== 'granted') return;
+    const [coords, sun] = await Promise.all([locate().catch(() => null), getSun()]);
+    // Leave the view alone once the user has started to look around.
+    if (!coords || !sun || earthView !== opened || controls.flight || selected || !controls.quat.equals(quat) || camera.fov !== 60) return;
+    standAt(coords, sun, restored === 'earth');
+  }
   window.__starmap = { groups, cache, prefetcher, goHome, controls, layers, fetcher, system, renderer, scene, camera, select, getObject, flyToObject, shared, ui };
 }
 

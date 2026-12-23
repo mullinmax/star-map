@@ -47,6 +47,7 @@ const ICONS = {
   temperature: `<path d="M9.75 13.9V5.5a2.25 2.25 0 0 1 4.5 0v8.4a4.25 4.25 0 1 1-4.5 0z"/><path d="M12 9v6.5"/>${dot(12, 17.4, 1.5)}`,
   radius: `<circle cx="12" cy="12" r="8.75"/><path d="M12 12l6.1-6.1"/>${dot(12, 12, 1.4)}`,
   magnitude: `<circle cx="12" cy="12" r="8.75"/><path d="M12 3.25a8.75 8.75 0 0 1 0 17.5z" fill="currentColor"/>`,
+  share: '<circle cx="12" cy="12" r="8.75"/><path d="M12 12V3.25A8.75 8.75 0 0 1 20.75 12z" fill="currentColor"/>',
   speed: `<path d="M5.1 17.5a8.75 8.75 0 1 1 13.8 0"/><path d="m12 13.25 3.75-4.75"/>${dot(12, 13.25, 1.4)}`,
   // ---- kinds of object
   star: sparkle(12, 12, 8.75),
