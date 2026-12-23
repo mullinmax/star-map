@@ -232,3 +232,41 @@ def test_timeouts_split_the_query(tmp_path, monkeypatch):
     assert len(gaia.staged_parts(st)) == 2
     assert len(queries) >= 16
     gaia._limit["rows"] = 0
+
+
+def test_upgrade_rebuilds_at_startup_without_fetching(tmp_path, monkeypatch):
+    """A build written by an older format is replaced as soon as the collector starts,
+    from the staged catalogues, while the old build stays in place until the swap."""
+    import sqlite3
+
+    from starmap_collector import build as build_mod
+
+    cfg, queries = _setup(tmp_path, monkeypatch, 4)
+    monkeypatch.setenv("STARMAP_BUILD_EVERY_HOURS", "6")
+    monkeypatch.setenv("STARMAP_SCHEDULE_HOURS", "0")
+    cli.fetch_all(cfg)
+    old = build_mod.build(cfg)
+    assert not build_mod.build_is_outdated(cfg)
+    # Pretend the live build came from the previous format.
+    con = sqlite3.connect(old / "index.sqlite")
+    con.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+    con.execute("UPDATE meta SET value='\"old\"' WHERE key='fingerprint'")
+    con.commit()
+    con.close()
+    assert build_mod.build_is_outdated(cfg)
+    queries.clear()
+    seen = []
+    real = build_mod.build
+
+    def spy(c, force=False):
+        seen.append((build_mod.current_build(c).name, list(queries)))
+        return real(c, force=force)
+
+    monkeypatch.setattr(cli, "build", spy)
+    monkeypatch.setattr(cli, "drop_privileges", lambda data_dir: None)
+    assert cli.main(["run"]) == 0
+    # First thing after boot, with the old build still live and nothing downloaded.
+    assert seen[0] == (old.name, [])
+    assert queries == []
+    assert not build_mod.build_is_outdated(cfg)
+    assert build_mod.current_build(cfg).name != old.name and old.exists()

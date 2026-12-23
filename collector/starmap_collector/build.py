@@ -195,6 +195,21 @@ def _current_fingerprint(cfg) -> str | None:
     return json.loads(row[0]) if row else None
 
 
+def build_is_outdated(cfg) -> bool:
+    """True when the live build was written by an older version of the build format, so
+    the viewer is missing something only a rebuild of the staged data can give it."""
+    path = current_build(cfg)
+    if path is None:
+        return False
+    try:
+        con = sqlite3.connect(f"file:{path / 'index.sqlite'}?mode=ro", uri=True)
+        row = con.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        con.close()
+    except sqlite3.Error:
+        return True
+    return row is None or json.loads(row[0]) != SCHEMA_VERSION
+
+
 def build_age_hours(cfg) -> float:
     path = current_build(cfg)
     if path is None:
