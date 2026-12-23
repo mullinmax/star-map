@@ -587,6 +587,19 @@ export function setupUI() {
       setText($('hud-share').querySelector('b'), text);
       setText($('pop-share'), text);
     },
+    // Share of the stars this view will show that are drawn (0 to 1, 1 = nothing more to come).
+    // The bar fills up and then fades, so no bar means no need to wait.
+    loadProgress(fraction) {
+      const pct = Math.floor(fraction * 100);
+      if (pct === ui._loadPct) return;
+      ui._loadPct = pct;
+      const bar = $('hud-load');
+      bar.classList.toggle('done', pct === 100);
+      bar.setAttribute('aria-valuenow', pct);
+      bar.firstElementChild.style.transform = `scaleX(${pct / 100})`;
+      setText($('pop-drawn'), `${pct}%`);
+      setText($('pop-drawn-c'), pct === 100 ? 'of visible stars drawn' : 'of visible stars drawn, more coming');
+    },
     // Which of the two views is lit in the dock.
     viewMode(fromEarth) {
       for (const [id, on] of [['sky-btn', fromEarth], ['space-btn', !fromEarth]]) {
@@ -609,7 +622,6 @@ export function setupUI() {
       setText($('hud-stars').querySelector('b'), h.onScreen.toLocaleString('en-US'));
       $('hud-near').hidden = !h.system;
       if (h.system) setText($('hud-near').querySelector('b'), h.system);
-      $('hud-busy').hidden = !h.loading;
       hudBtn.dataset.tip = `${h.position} from the Sun${h.still ? '' : `, moving ${h.speed}`}, ${h.onScreen.toLocaleString('en-US')} stars on screen`;
       lastHud = h;
       if (!pop.hidden) fillPop(h);

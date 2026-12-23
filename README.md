@@ -173,7 +173,8 @@ smaller queries automatically.
 The app opens on the sky as seen from Earth, facing away from the Sun, or standing at
 your location if the browser already shares it with the site. `3D`, next to it in the
 dock, flies out into space, and pressing the sky button brings you back. The status
-chip shows how much of the whole sky is on screen (ground does not count).
+chip shows how much of the whole sky is on screen (ground does not count). The bar along
+its lower edge fills as the visible stars are drawn and fades once no more are coming.
 
 Drag to look, `W A S D` to move, `R F` up and down, `Q E` roll, `Shift` to boost.
 Scroll moves the camera towards or away from what is in the middle of the view

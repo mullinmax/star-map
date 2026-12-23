@@ -14,6 +14,7 @@ import { apparentMag } from './shaders.js';
 import { formatDistance, formatBytes, setupUI } from './ui.js';
 import { createGround, earthPosition, icrsToGal, observerFrame } from './sky.js';
 import { skyFraction } from './coverage.js';
+import { LoadProgress } from './progress.js';
 import { StarGroups, GROUP_KIND_LABEL } from './groups.js';
 import { setupNav } from './nav.js';
 import { azAlt, quatFromAzAlt } from './gyro.js';
@@ -116,7 +117,7 @@ async function main() {
   if (meta.layers.stars) {
     layers.stars = new LayerLOD({
       name: 'stars', meta: meta.layers.stars, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET,
     });
   }
 
@@ -127,7 +128,7 @@ async function main() {
   if (meta.layers.sky) {
     layers.sky = new LayerLOD({
       name: 'sky', meta: meta.layers.sky, fetcher, scene, buildMesh: buildStarMesh, shared,
-      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET / 2,
+      magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6, budget: POINT_BUDGET / 2,
     });
   }
   const fromEarth = () => !!(observer || earthView);
@@ -616,6 +617,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------- loop
+  const progress = new LoadProgress();
   let last = performance.now();
   let lastSlow = 0;
   let lastExposure = 0;
@@ -686,6 +688,10 @@ async function main() {
       if (name === 'sky' && !fromEarth()) lod.hide();
       else lod.update(cam, now, cull);
     }
+    // Stars drawn out of those this view will end up with (the depth stops growing at 90% of the budget).
+    ui.loadProgress(progress.update(now, shared.uLoadLimit.value, [layers.stars, layers.sky].filter(Boolean).map((l) => ({
+      shown: l.visiblePoints, remaining: l.remaining, missing: l.missing, target: l.budget * 0.9,
+    }))));
     if (!layers.stars?.pending && !layers.extended?.pending) prefetcher.tick();
     milkyWay.update(cam, camera);
     if (ground.visible) ground.update(camera);

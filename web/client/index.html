@@ -20,9 +20,9 @@
           <span class="stat" data-icon="sun"><b id="hud-pos">0 AU</b></span>
           <span class="stat" data-icon="speed"><b id="hud-speed">0 AU/s</b></span>
           <span class="stat" id="hud-stars" data-icon="star"><b>0</b></span>
-          <span class="stat" id="hud-share" data-icon="share"><span><b>0%</b> of sky</span></span>
+          <span class="stat" id="hud-share" data-icon="share"><span><b>0%</b><span class="unit"> of sky</span></span></span>
           <span class="stat near" id="hud-near" data-icon="locate" hidden><b></b></span>
-          <span id="hud-busy" class="spin" role="img" aria-label="Loading stars" hidden></span>
+          <span id="hud-load" role="progressbar" aria-label="Visible stars drawn" aria-valuemin="0" aria-valuemax="100"><i></i></span>
         </button>
         <span id="date-chip" class="chip warm" hidden>
           <button id="date-chip-open" type="button" data-icon="time" aria-label="Change the date" data-tip="Date in use"><b></b></button>
@@ -38,6 +38,7 @@
 
     <div id="hud-pop" class="pop" role="group" aria-label="Details" hidden>
       <div class="pop-row" data-icon="star"><b id="pop-stars">0</b><small>stars on screen</small></div>
+      <div class="pop-row" data-icon="now"><b id="pop-drawn">0%</b><small id="pop-drawn-c">of visible stars drawn</small></div>
       <div class="pop-row" data-icon="deepsky"><b id="pop-ext">0</b><small>deep sky objects on screen</small></div>
       <div class="pop-row" data-icon="share"><b id="pop-share">0%</b><small>of the whole sky on screen</small></div>
       <div class="pop-row" data-icon="magnitude"><b id="pop-depth">0</b><small>faintest magnitude loaded</small></div>
