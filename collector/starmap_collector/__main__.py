@@ -3,6 +3,7 @@
     python -m starmap_collector run      # fetch what changed, then build if needed (default)
     python -m starmap_collector fetch    # only fetch
     python -m starmap_collector build    # only build from staged data
+    python -m starmap_collector trial-dr4  # try one region of Gaia DR4, change nothing
 """
 
 from __future__ import annotations
@@ -124,7 +125,8 @@ def drop_privileges(data_dir) -> None:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="starmap-collector")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build"])
+    p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build", "trial-dr4"])
+    p.add_argument("--region", default="0101", help="trial-dr4: which DR4 sky region to download")
     p.add_argument("--force", action="store_true", help="refetch every source (Gaia keeps staged bands) and rebuild")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
@@ -135,6 +137,11 @@ def main(argv=None) -> int:
     cfg = Config()
     drop_privileges(cfg.data_dir)
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
+    if args.command == "trial-dr4":
+        from . import trial_dr4
+
+        print(trial_dr4.run(cfg, args.region))
+        return 0
 
     while True:
         stale = cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours

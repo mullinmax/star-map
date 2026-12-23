@@ -55,6 +55,10 @@ class Config:
     gaia_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_TAP", "https://gea.esac.esa.int/tap-server/tap")
     )
+    # Gaia DR4 bulk files (used by the trial-dr4 command only, so far).
+    gaia_dr4_url: str = field(
+        default_factory=lambda: _env("STARMAP_GAIA_DR4_URL", "https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSource")
+    )
     exoplanet_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_EXOPLANET_TAP", "https://exoplanetarchive.ipac.caltech.edu/TAP")
     )
