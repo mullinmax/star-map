@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 
 globalThis.addEventListener = () => {};
-const { FlightControls } = await import('../src/controls.js');
+const { FlightControls, widestFov } = await import('../src/controls.js');
 
 function mk({ type = 'touch' } = {}) {
   const h = {};
@@ -354,4 +354,18 @@ test('a left mouse drag grabs the sky like a map, the same way a finger does', (
   assert.ok(mouse.x < 0, 'dragging right pulls the sky right, so the view turns left');
   assert.ok(Math.sign(mouse.x) === Math.sign(touch.x), 'same direction as touch');
   assert.ok(Math.abs(mouse.angle - touch.angle) < 1.5, `same speed as touch: ${mouse.angle} vs ${touch.angle}`);
+});
+
+test('the sky view zooms out as wide as modern games go', () => {
+  const across = (aspect) => deg(2 * Math.atan(Math.tan((widestFov(aspect) * Math.PI) / 360) * aspect));
+  assert.ok(Math.abs(widestFov(16 / 9) - 90) < 1e-9); // 90 tall, about 121 wide
+  assert.ok(Math.abs(across(16 / 9) - 121.3) < 0.1);
+  assert.ok(Math.abs(across(4 / 3) - 120) < 1e-9);
+  assert.ok(Math.abs(widestFov(0.5) - 120) < 1e-9); // phone held upright: 120 tall
+  assert.ok(Math.abs(widestFov(21 / 9) - 90) < 1e-9); // ultrawide keeps its height
+
+  const { c, cam } = sky();
+  c.zoom(100);
+  for (let i = 0; i < 200; i++) c.update(0.016);
+  assert.ok(Math.abs(cam.fov - 120) < 1e-9, `fov ${cam.fov}`);
 });
