@@ -49,24 +49,29 @@ def signature(cfg) -> str:
     return "dr3-hip2-v1"
 
 
-def _fetch_range(tap, lo: int, hi: int, depth: int = 0) -> pd.DataFrame:
+def fetch_range(tap, lo: int, hi: int, depth: int = 0, query: str = QUERY) -> pd.DataFrame:
     try:
-        return tap.run_async(QUERY.format(lo=lo, hi=hi))
+        return tap.run_async(query.format(lo=lo, hi=hi))
     except TapTimeout:
         if hi - lo < 2 or depth > 8:
             raise
         log.info("gaia_hip: HIP %d..%d timed out, splitting", lo, hi)
         mid = (lo + hi) // 2
-        return pd.concat([_fetch_range(tap, lo, mid, depth + 1), _fetch_range(tap, mid, hi, depth + 1)], ignore_index=True)
+        parts = [fetch_range(tap, lo, mid, depth + 1, query), fetch_range(tap, mid, hi, depth + 1, query)]
+        return pd.concat(parts, ignore_index=True)
+
+
+def fetch_all(tap, query: str) -> pd.DataFrame:
+    edges = np.linspace(1, HIP_MAX, CHUNKS + 1).astype(int)
+    frames = [fetch_range(tap, int(a), int(b), query=query) for a, b in zip(edges[:-1], edges[1:])]
+    return pd.concat(frames, ignore_index=True)
 
 
 def fetch(cfg, staging, sess) -> dict:
     tap = Tap(cfg.gaia_tap_url, sess, pause=cfg.gaia_pause)
     if cfg.gaia_user and cfg.gaia_password:
         tap.login(cfg.gaia_user, cfg.gaia_password)
-    edges = np.linspace(1, HIP_MAX, CHUNKS + 1).astype(int)
-    frames = [_fetch_range(tap, int(a), int(b)) for a, b in zip(edges[:-1], edges[1:])]
-    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)
+    df = fetch_all(tap, QUERY)
     df = df[[c for c in COLUMNS if c in df.columns]].copy()
     df["source_id"] = df["source_id"].astype("int64")
     df["hip"] = df["hip"].astype("int64")
@@ -119,7 +124,10 @@ def apply(part: pd.DataFrame, xm: pd.DataFrame) -> pd.DataFrame:
         new = 1000.0 / rows["hip_plx"].to_numpy()[use_hip]
         absmag = part["absmag"].to_numpy(np.float64).copy()
         # Keep the apparent brightness; only the distance changes.
-        absmag[idx] = absmag[idx] + astro.distance_modulus(old) - astro.distance_modulus(new)
+        app = absmag[idx] + astro.distance_modulus(old)
+        if "vmag" in part.columns:  # stars without a distance of their own have no absolute magnitude
+            app = np.where(np.isfinite(app), app, part["vmag"].to_numpy(np.float64)[idx])
+        absmag[idx] = app - astro.distance_modulus(new)
         dist = part["dist_pc"].to_numpy(np.float64).copy()
         dist[idx] = new
         part["dist_pc"] = dist

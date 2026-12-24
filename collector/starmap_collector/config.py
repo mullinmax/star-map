@@ -55,7 +55,9 @@ class Config:
     gaia_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_TAP", "https://gea.esac.esa.int/tap-server/tap")
     )
-    # Gaia DR4 bulk files (used by the trial-dr4 command only, so far).
+    # Which Gaia release to build from: dr3, dr4, or auto.  DR4 comes as bulk files of
+    # 586 GB whatever the magnitude limit, so auto uses it only for deep maps.
+    gaia_release_setting: str = field(default_factory=lambda: _env("STARMAP_GAIA_RELEASE", "auto").strip().lower())
     gaia_dr4_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_DR4_URL", "https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSource")
     )
@@ -80,9 +82,18 @@ class Config:
         # Gaia's official Hipparcos cross-match and the Magellanic Cloud motions are small
         # and always go with Gaia.  They are fetched first: the Gaia download needs the
         # Cloud motions to label members, and the first full download can take days.
-        for extra in ("gaia_hip", "gaia_mc"):
+        if self.gaia_release_setting not in ("auto", "dr3", "dr4"):
+            raise ValueError(f"STARMAP_GAIA_RELEASE must be auto, dr3 or dr4, not {self.gaia_release_setting!r}")
+        extras = ("gaia_hip", "gaia_mc") if self.gaia_release == "dr3" else ("gaia_hip", "gaia_mc", "gaia_dr4")
+        for extra in extras:
             if "gaia" in self.sources and extra not in self.sources:
                 self.sources.insert(self.sources.index("gaia"), extra)
+
+    @property
+    def gaia_release(self) -> str:
+        if self.gaia_release_setting != "auto":
+            return self.gaia_release_setting
+        return "dr4" if self.gaia_mag_limit > 15 else "dr3"
 
     @property
     def staging_dir(self) -> Path:

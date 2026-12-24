@@ -105,7 +105,7 @@ behind NAT can connect. The default is Google's public STUN server. Set
 | `hyg` | HYG v4.1: Hipparcos, Yale, Gliese (~120k stars, proper names) | on |
 | `openngc` | OpenNGC: NGC/IC/addendum galaxies, nebulae, clusters | on |
 | `exoplanets` | NASA Exoplanet Archive composite parameters | on |
-| `gaia` | Gaia DR3 with Bailer-Jones distances, via ESA TAP | on, G < 12 |
+| `gaia` | Gaia DR3 with Bailer-Jones distances, via ESA TAP, or Gaia DR4 from ESA's bulk files (see [Gaia DR4](#gaia-dr4)) | on, G < 12 |
 | `glade` | GLADE+ galaxy catalogue (22M galaxies, 6 GB download) | off |
 
 Gaia and HYG stars are paired using Gaia's official Hipparcos cross-match
@@ -151,6 +151,7 @@ replacement arrives.
 | `STARMAP_MIN_PARALLAX_SNR` | `5` | Parallax over error needed to place a star in 3D; below it the star is shown in views from Earth only |
 | `STARMAP_SOURCES` | `solar,hyg,openngc,exoplanets,gaia` | Sources to use, or `all` |
 | `STARMAP_GAIA_MAG_LIMIT` | `12` | Faintest Gaia G magnitude. 13 is ~8M stars, 21 is everything |
+| `STARMAP_GAIA_RELEASE` | `auto` | `dr3`, `dr4`, or `auto`: DR4 when the magnitude limit is above 15. DR4 always downloads 586 GB, whatever the limit |
 | `STARMAP_GAIA_CHUNKS` | auto | Sky chunks (async TAP jobs) per magnitude band |
 | `STARMAP_GAIA_USER` / `STARMAP_GAIA_PASSWORD` | empty | Optional ESA Gaia archive account ([register here](https://www.cosmos.esa.int/web/gaia-users/register)). Anonymous jobs are stopped after 60 s, so queries get split very small; signed in jobs can run much longer |
 | `STARMAP_GAIA_PARALLEL` | `1` | Gaia TAP jobs running at once |
@@ -167,7 +168,7 @@ Commands: `run` (fetch what is needed, then build if anything changed; default),
 
 What gets downloaded when:
 
-* Fixed releases (Gaia DR3, HYG, OpenNGC, GLADE+) are downloaded once and never
+* Fixed releases (Gaia DR3 and DR4, HYG, OpenNGC, GLADE+) are downloaded once and never
   again on a schedule. They are only refetched when their settings change.
 * The exoplanet archive grows weekly, but it is refreshed only once a year
   (`STARMAP_REFRESH_DAYS`), because new data means rebuilding the database.
@@ -196,20 +197,23 @@ next scheduled run. Answers cut off by the archive's row limit (a round number
 of rows) or stopped at the archive's execution time limit are split into
 smaller queries automatically.
 
-### Trying Gaia DR4
+### Gaia DR4
 
-The map is built from Gaia DR3. DR4 (December 2026) has more accurate distances,
-and ESA offers it as bulk files instead of queries. This downloads one of its 1,788
-sky regions (up to about 1 GB), compares it with the DR3 stars already staged and
-prints a report:
+DR4 (December 2026) has distances about 1.4 times more accurate than DR3. With a
+magnitude limit above 15 the collector moves to it by itself:
 
-```
-docker compose run --rm collector trial-dr4
-```
+1. It stops adding to the DR3 download and starts on DR4, from ESA's bulk files
+   instead of queries: 586 GB, one file at a time, each checked against ESA's
+   checksum, reduced to what the map needs (about 115 GB at G 21) and deleted.
+2. The app keeps serving the current map. Restarting the collector is safe; it
+   carries on at the first missing sky region.
+3. When all 1,788 regions are in, it builds the DR4 map and switches to it.
 
-It changes nothing in the map or the staged data and can run next to the collector.
-The downloaded files are deleted; the report stays in `work/trial-dr4/report.txt`.
-`--region` picks another region.
+The DR3 files stay in `staging/gaia`. Set `STARMAP_GAIA_RELEASE` to `dr3` and restart
+to go back. Once the new map looks right, delete `staging/gaia`, `staging/gaia_hip` and
+`staging/gaia_mc` to free the space. Changing a Gaia limit downloads DR4 again, while
+the map keeps using the previous download. DR4's main table has no star radius, so
+only stars that another catalogue gives a radius for show one.
 
 ## Controls
 

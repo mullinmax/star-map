@@ -12,6 +12,7 @@ SOURCE_MODULES = {
     "gaia": "gaia",
     "gaia_hip": "gaia_hip",
     "gaia_mc": "gaia_mc",
+    "gaia_dr4": "gaia_dr4",
     "glade": "glade",
 }
 

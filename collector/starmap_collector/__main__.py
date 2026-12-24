@@ -3,7 +3,6 @@
     python -m starmap_collector run      # fetch what changed, then build if needed (default)
     python -m starmap_collector fetch    # only fetch
     python -m starmap_collector build    # only build from staged data
-    python -m starmap_collector trial-dr4  # try one region of Gaia DR4, change nothing
 """
 
 from __future__ import annotations
@@ -16,10 +15,11 @@ import time
 import traceback
 
 from . import sources
-from .build import build, build_age_hours, build_is_outdated
+from .build import build, build_age_hours, build_is_outdated, current_build
 from .config import Config
 from .net import session
 from .schema import Staging
+from .sources import gaia_dr4
 
 log = logging.getLogger("starmap_collector")
 
@@ -49,6 +49,8 @@ def fetch_all(cfg: Config, force: bool = False, on_progress=None) -> dict:
     sess = session()
     results = {}
     for name in cfg.sources:
+        if cfg.gaia_release == "dr4" and name in ("gaia", "gaia_hip", "gaia_mc"):
+            continue  # what DR3 left behind stays in use until DR4 is complete; nothing is added to it
         st = Staging(cfg.staging_dir, name)
         try:
             mod = sources.get(name)
@@ -75,6 +77,16 @@ def fetch_all(cfg: Config, force: bool = False, on_progress=None) -> dict:
             log.debug(traceback.format_exc())
             results[name] = {"error": str(exc)}
     return results
+
+
+def waiting_for_dr4(cfg: Config) -> bool:
+    """True while DR4 downloads and there is a good map to serve meanwhile.
+
+    Rebuilding a deep DR3 map takes many hours and would only delay the switch.
+    """
+    if cfg.gaia_release != "dr4" or "gaia" not in cfg.sources or gaia_dr4.ready_dir(cfg):
+        return False
+    return current_build(cfg) is not None and not build_is_outdated(cfg)
 
 
 def progressive_builder(cfg: Config):
@@ -125,8 +137,7 @@ def drop_privileges(data_dir) -> None:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="starmap-collector")
-    p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build", "trial-dr4"])
-    p.add_argument("--region", default="0101", help="trial-dr4: which DR4 sky region to download")
+    p.add_argument("command", nargs="?", default="run", choices=["run", "fetch", "build"])
     p.add_argument("--force", action="store_true", help="refetch every source (Gaia keeps staged bands) and rebuild")
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args(argv)
@@ -137,15 +148,10 @@ def main(argv=None) -> int:
     cfg = Config()
     drop_privileges(cfg.data_dir)
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
-    if args.command == "trial-dr4":
-        from . import trial_dr4
-
-        print(trial_dr4.run(cfg, args.region))
-        return 0
 
     while True:
         stale = cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours
-        if args.command == "run" and (stale or build_is_outdated(cfg)):
+        if args.command == "run" and (stale or build_is_outdated(cfg)) and not waiting_for_dr4(cfg):
             # Publish what is already staged before a possibly days long download starts
             # (skipped automatically when nothing changed since the live build).  After an
             # upgrade that changed the build format this happens at once, whatever the age
@@ -160,7 +166,9 @@ def main(argv=None) -> int:
             results = fetch_all(cfg, force=args.force, on_progress=on_progress)
         else:
             results = {}
-        if args.command in ("run", "build"):
+        if args.command == "run" and waiting_for_dr4(cfg):
+            log.info("Gaia DR4 is not complete yet; the live map stays as it is until then")
+        elif args.command in ("run", "build"):
             build(cfg, force=args.force or args.command == "build")
         if cfg.schedule_hours <= 0:
             return 0
