@@ -196,6 +196,21 @@ next scheduled run. Answers cut off by the archive's row limit (a round number
 of rows) or stopped at the archive's execution time limit are split into
 smaller queries automatically.
 
+### Trying Gaia DR4
+
+The map is built from Gaia DR3. DR4 (December 2026) has more accurate distances,
+and ESA offers it as bulk files instead of queries. This downloads one of its 1,788
+sky regions (up to about 1 GB), compares it with the DR3 stars already staged and
+prints a report:
+
+```
+docker compose run --rm collector trial-dr4
+```
+
+It changes nothing in the map or the staged data and can run next to the collector.
+The downloaded files are deleted; the report stays in `work/trial-dr4/report.txt`.
+`--region` picks another region.
+
 ## Controls
 
 The app opens on the sky as seen from Earth, facing away from the Sun, or standing at
