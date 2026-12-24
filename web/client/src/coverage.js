@@ -35,11 +35,10 @@ function clip(poly, up) {
   return out;
 }
 
-// "12%", "4.2%", "0.031%": two significant figures below ten percent.
+// "12%", "4.2%", "0.031%", "0.00000045%": two significant figures below ten percent,
+// with as many decimals as that takes, so a telescope view never reads as zero.
 export function formatShare(fraction) {
-  const p = fraction * 100;
+  const p = Number((fraction * 100).toPrecision(2));
   if (p <= 0) return '0%';
-  if (p < 0.0001) return '<0.0001%';
-  if (p >= 9.95) return `${p.toFixed(0)}%`;
-  return `${p.toFixed(p >= 0.995 ? 1 : 1 - Math.floor(Math.log10(p)))}%`;
+  return `${p.toFixed(p >= 10 ? 0 : 1 - Math.floor(Math.log10(p)))}%`;
 }
