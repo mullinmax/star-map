@@ -157,6 +157,12 @@ async function main() {
   const system = new SystemView(scene, shared);
   const controls = new FlightControls(camera, renderer.domElement);
   controls.onFovChange = resize;
+  // Turning a phone on its side changes how wide the view may be.
+  addEventListener('resize', () => {
+    if (!controls.fovZoom || camera.fov <= controls.fovLimit()) return;
+    camera.fov = controls.fovLimit();
+    resize();
+  });
 
   // The 3D view starts a few AU above the Sun looking towards the galactic centre.
   controls.position = [0, -2.5e-5, 1.2e-5];
@@ -320,7 +326,7 @@ async function main() {
     if (!earthView) return;
     earthView = null;
     controls.fovZoom = false;
-    controls.maxFov = 60;
+    controls.maxFov = 0;
     // A flight that animates the field of view takes care of it.
     if (camera.fov !== 60 && controls.flight?.fov1 == null) {
       camera.fov = 60;
@@ -334,7 +340,7 @@ async function main() {
   function enterEarthView(pos) {
     earthView = { pos: [...pos] };
     controls.fovZoom = true;
-    controls.maxFov = Math.max(60, camera.fov);
+    controls.maxFov = camera.fov;
   }
   // The sky from Earth at once, without a flight: straight away from the Sun (the middle of
   // the midnight sky) with celestial north up, or in the direction `quat` looks.

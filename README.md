@@ -66,8 +66,10 @@ extended objects) is a sparse octree:
   the site's storage quota or 8 GB), so reloads and unchanged tiles in new builds
   come from disk. While idle, the viewer prefetches tiles into that cache, best
   first by how bright they look from the Sun, growing a bubble around home.
-* In Sky from here, scrolling narrows the field of view like a telescope. Only
-  tiles inside the view are loaded and the depth grows with the zoom.
+* In the views from Earth, scrolling in narrows the field of view like a
+  telescope. Only tiles inside the view are loaded and the depth grows with the
+  zoom. Scrolling out widens it as far as modern games go: 120 degrees along the
+  longer side of the screen, and at least 90 from top to bottom.
 * Exposure is automatic: the brightness reference is set so a few thousand
   stars are at full brightness, and the fainter dots are dimmed as the screen
   fills, so deep views never wash out.

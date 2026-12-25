@@ -9,6 +9,14 @@ import * as THREE from 'three';
 const TOUCH_SLOP = 8; // px a finger may wander and still count as a tap
 const SPIN_TAU = 0.22; // s, how quickly a flick dies away (it coasts speed * tau in total)
 
+// Widest vertical field of view in degrees for a screen aspect, as wide as current first
+// person games go: 120 degrees along the longer side of the screen, and never less than 90
+// from top to bottom (so ultrawide screens see more at the sides instead of losing height).
+export function widestFov(aspect) {
+  const long = Math.tan(Math.PI / 3); // half of 120 degrees
+  return (Math.atan(Math.max(long / Math.max(aspect, 1), 1)) * 360) / Math.PI;
+}
+
 export class FlightControls {
   constructor(camera, dom) {
     this.camera = camera;
@@ -28,7 +36,7 @@ export class FlightControls {
     // start of each scroll gesture so a zoom moves the camera by a matching amount.
     this.focus = null;
     this.fovZoom = false;
-    this.maxFov = 60;
+    this.maxFov = 0; // set when a view needs to be wider than widestFov (a large star group)
     this.zoomPending = 0; // scroll steps not yet applied (eased in by update)
     this.onFovChange = null;
     this.lastZoom = 0;
@@ -248,6 +256,11 @@ export class FlightControls {
     g.last = t;
   }
 
+  // The widest vertical field of view the telescope zoom goes out to right now.
+  fovLimit() {
+    return Math.max(this.maxFov, widestFov(this.camera.aspect));
+  }
+
   // Camera space direction through a screen point for a given vertical fov.
   _ray(x, y, fov) {
     const r = this.dom.getBoundingClientRect();
@@ -260,7 +273,7 @@ export class FlightControls {
   // Telescope zoom that keeps the sky under the fingers in place.
   _pinchFov(ratio, cx, cy) {
     const old = this.camera.fov;
-    const fov = Math.min(Math.max(old * ratio, 0.02), Math.max(this.maxFov, 60));
+    const fov = Math.min(Math.max(old * ratio, 0.02), this.fovLimit());
     if (fov === old) return;
     const before = this._ray(cx, cy, old);
     this.camera.fov = fov;
@@ -352,7 +365,7 @@ export class FlightControls {
   _applyZoom(steps) {
     if (this.fovZoom) {
       // Standing on Earth: zoom like a telescope by narrowing the field of view.
-      const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), Math.max(this.maxFov, 60));
+      const fov = Math.min(Math.max(this.camera.fov * Math.pow(1.15, steps), 0.02), this.fovLimit());
       if (fov !== this.camera.fov) {
         this.camera.fov = fov;
         this.onFovChange?.();
