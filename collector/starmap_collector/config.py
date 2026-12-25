@@ -61,6 +61,11 @@ class Config:
     gaia_dr4_url: str = field(
         default_factory=lambda: _env("STARMAP_GAIA_DR4_URL", "https://cdn.gea.esac.esa.int/Gaia/gdr4/GaiaSource")
     )
+    gaia_dr4_ap_url: str = field(
+        default_factory=lambda: _env(
+            "STARMAP_GAIA_DR4_AP_URL", "https://cdn.gea.esac.esa.int/Gaia/gdr4/Astrophysical_parameters/ApXp"
+        )
+    )
     exoplanet_tap_url: str = field(
         default_factory=lambda: _env("STARMAP_EXOPLANET_TAP", "https://exoplanetarchive.ipac.caltech.edu/TAP")
     )

@@ -11,7 +11,7 @@ same pixel, so a region is one contiguous source_id range.
 
 Files are fetched one at a time, checked against ESA's checksums, reduced to the
 columns the map uses and deleted.  Regions are staged in a folder named after the
-settings (staging/gaia_dr4/g3-21-v1); an interrupted download resumes at the first
+settings (staging/gaia_dr4/g3-21-snr5-v2); an interrupted download resumes at the first
 missing region.  The build keeps using DR3 until every region is there, then uses
 DR4 alone, so the two releases are never mixed.
 
@@ -26,6 +26,11 @@ Differences from DR3 handled here:
   read from the binary star tables as ESA's known issues page describes;
 * of two sources within 120 mas of each other, which ESA counts as duplicates, the
   one with the better parallax is kept;
+* radius, mass, age and luminosity come from a second table, ap_xp (about 1 billion
+  stars, 132 columns), whose files are split into the same regions.  Only the needed
+  columns are requested from those files;
+* columns the map does not use yet (motion, dust, quasar odds, ...) are kept too, in
+  kept-<region>.parquet, so using them later does not mean another 586 GB download;
 * source_ids are not comparable with DR3 ones.  Hipparcos stars are found through the
   official DR3 cross-match and the official DR3 to DR4 table (dr3_neighbourhood).
 """
@@ -33,6 +38,7 @@ Differences from DR3 handled here:
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import re
 import shutil
@@ -52,14 +58,32 @@ from .gaia import SOURCE_ID_PER_PIXEL, g_to_v
 
 log = logging.getLogger(__name__)
 
-STAGE_VERSION = 1
+STAGE_VERSION = 2  # 2: kept-* and ap-* files next to the stars
 EPOCH_SHIFT_YR = 1.5  # J2016 to J2017.5
 DUPLICATE_ARCSEC = 0.12
 BINARIES_FILE = "binaries.parquet"
+RANGE_GAP = 1 << 18
 COLUMNS = [
     "source_id", "ra", "dec", "parallax", "parallax_error", "tentative_parallax_bias",
     "pmra", "pmdec", "phot_g_mean_mag", "bp_rp", "teff", "unreliable_astrometry",
 ]
+# Stored per star for later use.  Those in CARD go into the map's object records.
+KEPT = [
+    "phot_g_mean_mag", "bp_rp", "parallax", "parallax_error", "tentative_parallax_bias", "ruwe", "pmra", "pmdec",
+    "radial_velocity", "radial_velocity_error", "mh", "logg", "ag", "ebpminrp", "phot_variable_flag",
+    "phot_variable_best_class", "classprob_dsc_combmod_quasar", "classprob_dsc_combmod_galaxy",
+    "classprob_dsc_combmod_star",
+]
+_TEXT = {"phot_variable_flag", "phot_variable_best_class"}
+CARD = {"mh": "mh", "radial_velocity": "rv_kms", "phot_variable_best_class": "variable"}
+# ap_xp has two estimates of each value.  FLAME starts from the star's parallax; GSP-Phot
+# from its spectrum alone.  A star's values all come from one of them, never a mixture.
+AP_MODULES = [
+    {"radius_rsun": "radius_flame", "mass_msun": "mass_flame", "age_gyr": "age_flame", "lum_lsun": "lum_flame"},
+    {"radius_rsun": "radius_gspphot", "mass_msun": "mass_gspphot", "age_gyr": "age_gspphot"},
+]
+AP_VALUES = ["radius_rsun", "mass_msun", "age_gyr", "lum_lsun"]
+AP_COLUMNS = ["source_id"] + [c for m in AP_MODULES for c in m.values()]
 REQUIRED = {"source_id", "ra", "dec", "parallax", "parallax_error", "phot_g_mean_mag", "bp_rp"}
 
 _LINE = re.compile(r"^([0-9a-f]{32})\s+\*?(?:\./)?(data/region=([0-9A-Fa-f][0-3]*)/\S+\.parquet)$")
@@ -88,14 +112,17 @@ def check_whole_sky(regions) -> None:
         raise RuntimeError(f"the DR4 file list stops at source_id {end}")
 
 
-def list_regions(base_url: str, sess) -> dict[str, list[tuple[str, str]]]:
+def list_regions(base_url: str, sess, whole_sky: bool = True) -> dict[str, list[tuple[str, str]]]:
     def _go():
         r = sess.get(f"{base_url.rstrip('/')}/_MD5SUM.txt", timeout=120)
         r.raise_for_status()
         return r.text
 
     regions = parse_listing(retry(_go))
-    check_whole_sky(regions)
+    if whole_sky:
+        check_whole_sky(regions)
+    elif not regions:
+        raise RuntimeError(f"no files listed under {base_url}")
     return regions
 
 
@@ -129,17 +156,89 @@ def fetch_file(base_url: str, rel: str, md5: str, dest: Path, sess) -> float:
     return took
 
 
-def read_raw(path: Path) -> pd.DataFrame:
-    """The columns the map uses; optional ones that are absent are filled with NaN."""
+class NoRanges(Exception):
+    """The server sent a whole file when asked for a part of it."""
+
+
+def _get_part(url: str, spec: str, sess) -> tuple[bytes, int, str]:
+    """Bytes of one HTTP range, the whole file's size, and the file's version tag."""
+    with sess.get(url, headers={"Range": f"bytes={spec}", "Accept-Encoding": "identity"}, stream=True, timeout=120) as r:
+        r.raise_for_status()
+        if r.status_code != 206:
+            raise NoRanges(url)
+        m = re.match(r"bytes (\d+)-(\d+)/(\d+)$", r.headers.get("Content-Range", ""))
+        if not m:
+            raise RuntimeError(f"unreadable Content-Range from {url}")
+        data = r.content
+        if len(data) != int(m.group(2)) - int(m.group(1)) + 1:
+            raise RuntimeError(f"{url}: part of a file arrived incomplete")
+        return data, int(m.group(3)), r.headers.get("ETag", "")
+
+
+def fetch_columns(base_url: str, rel: str, columns: list[str], dest: Path, sess) -> None:
+    """Download only the footer and the given columns of a Parquet file.
+
+    ``dest`` gets the file's real size with holes where the other columns are, so
+    Parquet readers can open it and read those columns.  ESA's checksum covers whole
+    files and cannot be checked here; lengths, the file version and Parquet's own
+    decoding are.
+    """
+    url = f"{base_url.rstrip('/')}/{rel}"
+    tail, size, tag = _get_part(url, f"-{1 << 16}", sess)
+    if tail[-4:] != b"PAR1":
+        raise RuntimeError(f"{rel} is not a Parquet file")
+    footer = int.from_bytes(tail[-8:-4], "little") + 8
+    parts = [(size - len(tail), tail)]
+
+    def add(start: int, end: int) -> None:
+        data, _size, now = _get_part(url, f"{start}-{end - 1}", sess)
+        if (_size, now) != (size, tag) or len(data) != end - start:
+            raise RuntimeError(f"{rel} changed on the server while downloading")
+        parts.append((start, data))
+
+    if footer > len(tail):
+        add(size - footer, size - len(tail))
+        tail = parts[-1][1] + tail
+    meta = pq.read_metadata(io.BytesIO(tail))
+    spans = []
+    for g in range(meta.num_row_groups):
+        rg = meta.row_group(g)
+        for i in range(rg.num_columns):
+            col = rg.column(i)
+            if col.path_in_schema in columns:
+                start = col.data_page_offset
+                if col.dictionary_page_offset is not None:
+                    start = min(start, col.dictionary_page_offset)
+                spans.append((start, start + col.total_compressed_size))
+    merged: list[list[int]] = []
+    for a, b in sorted(spans):
+        if merged and a - merged[-1][1] < RANGE_GAP:  # a small gap costs less than another request
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    for a, b in merged:
+        add(a, b)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest, "wb") as f:
+        f.truncate(size)
+        for at, data in parts:
+            f.seek(at)
+            f.write(data)
+
+
+def read_columns(path: Path, columns: list[str], required: set[str]) -> pd.DataFrame:
+    """Read columns by name; optional ones that are absent are filled with NaN."""
     names = set(pq.ParquetFile(path).schema_arrow.names)
-    missing = REQUIRED - names
+    missing = required - names
     if missing:
         raise RuntimeError(f"{path.name} lacks the columns {', '.join(sorted(missing))}")
     # partitioning=None: "region=..." in the path is not a column.
-    df = pq.read_table(path, columns=[c for c in COLUMNS if c in names], partitioning=None).to_pandas()
-    for c in COLUMNS:
-        if c not in df.columns:
-            df[c] = np.nan
+    df = pq.read_table(path, columns=[c for c in columns if c in names], partitioning=None).to_pandas()
+    absent = [c for c in columns if c not in df.columns]
+    if absent:
+        log.warning("gaia_dr4: %s has no column %s", path.name, ", ".join(absent))
+    for c in absent:
+        df[c] = np.nan
     return df
 
 
@@ -212,7 +311,7 @@ def normalise(df: pd.DataFrame, clouds: dict | None = None, min_snr: float = 5.0
             "dist_pc": dist,
             "absmag": v - astro.distance_modulus(dist),
             "teff": teff,
-            "radius_rsun": np.nan,  # not in DR4's main table
+            "radius_rsun": np.nan,  # comes from ap_xp, see read_part
             "source": "gaia",
             "source_id": ids,
             "name": "Gaia DR4 " + ids,
@@ -298,6 +397,64 @@ def fetch_extras(cfg, folder: Path, sess) -> None:
         _write(df, folder / BINARIES_FILE)
 
 
+# ------------------------------------------------------------- values beside each star
+def _rows_for(df: pd.DataFrame, ids: pd.Series) -> pd.DataFrame:
+    """df's rows in the order of the staged stars; empty where df has no such star."""
+    df = df.drop_duplicates("source_id").set_index("source_id")
+    return df.reindex(ids.astype("int64").to_numpy()).reset_index(drop=True)
+
+
+def kept_columns(raw: pd.DataFrame, ids: pd.Series) -> pd.DataFrame:
+    df = _rows_for(raw[["source_id", *KEPT]], ids)
+    for c in KEPT:
+        if c in _TEXT:
+            df[c] = df[c].astype(object).where(df[c].notna(), "").astype(str)
+        elif c != "parallax":
+            df[c] = pd.to_numeric(df[c], errors="coerce").astype("float32")
+    return df
+
+
+def ap_values(ap: pd.DataFrame, ids: pd.Series) -> pd.DataFrame:
+    """Radius, mass, age and luminosity per star, each star's from one module."""
+    df = _rows_for(ap, ids)
+    out = pd.DataFrame(np.nan, index=df.index, columns=AP_VALUES, dtype="float32")
+    todo = np.ones(len(df), bool)
+    for module in AP_MODULES:
+        use = todo & df[module["radius_rsun"]].notna().to_numpy()
+        for name, col in module.items():
+            out.loc[use, name] = df.loc[use, col].to_numpy(np.float32)
+        todo &= ~use
+    return out
+
+
+def read_part(path: Path) -> pd.DataFrame:
+    """One staged region with the values shown on a star's card."""
+    df = pd.read_parquet(path)
+    region = path.name[len("stars-"):]
+    kept = pd.read_parquet(path.with_name(f"kept-{region}"), columns=list(CARD)).rename(columns=CARD)
+    ap = pd.read_parquet(path.with_name(f"ap-{region}"))
+    if not len(df) == len(kept) == len(ap):
+        raise RuntimeError(f"staged files of DR4 region {region} do not line up")
+    df = df.drop(columns="radius_rsun")
+    # ESA calls a star without a variability class "" or "NOT_AVAILABLE".
+    kept["variable"] = kept["variable"].where(kept["variable"] != "NOT_AVAILABLE", "")
+    return pd.concat([df, kept, ap], axis=1)
+
+
+def _fetch_ap(cfg, files, folder: Path, sess) -> pd.DataFrame:
+    """The needed ap_xp columns of one region."""
+    frames = [pd.DataFrame({c: pd.Series(dtype="int64" if c == "source_id" else "float32") for c in AP_COLUMNS})]
+    for rel, md5 in files:
+        dest = folder / rel.rsplit("/", 1)[-1]
+        try:
+            retry(lambda: fetch_columns(cfg.gaia_dr4_ap_url, rel, AP_COLUMNS, dest, sess))
+        except NoRanges:
+            retry(lambda: fetch_file(cfg.gaia_dr4_ap_url, rel, md5, dest, sess))
+        frames.append(read_columns(dest, AP_COLUMNS, set(AP_COLUMNS)))
+        dest.unlink()
+    return pd.concat([f for f in frames if len(f)] or frames[:1], ignore_index=True)
+
+
 # --------------------------------------------------------------------------- staging
 STATIC = True
 _DONE = "_ALL_REGIONS"
@@ -317,7 +474,7 @@ def ready_dir(cfg) -> Path | None:
     root = cfg.staging_dir / "gaia_dr4"
     if (root / signature(cfg) / _DONE).exists():
         return root / signature(cfg)
-    done = sorted(root.glob(f"*/{_DONE}"), key=lambda p: p.stat().st_mtime)
+    done = sorted(root.glob(f"*-v{STAGE_VERSION}/{_DONE}"), key=lambda p: p.stat().st_mtime)
     return done[-1].parent if done else None
 
 
@@ -326,6 +483,11 @@ def fetch(cfg, staging, sess) -> dict:
     st = Staging(staging.dir, sig)
     st.dir.mkdir(parents=True, exist_ok=True)
     regions = list_regions(cfg.gaia_dr4_url, sess)
+    ap_regions = list_regions(cfg.gaia_dr4_ap_url, sess, whole_sky=False)
+    if set(ap_regions) - set(regions):
+        raise RuntimeError("ESA's ap_xp files are not split into the same regions as gaia_source")
+    if len(ap_regions) < len(regions):
+        log.warning("gaia_dr4: %d regions have no star radii", len(regions) - len(ap_regions))
     fetch_extras(cfg, st.dir, sess)
     clouds = gaia_mc.load_file(st.dir / gaia_mc.FILE)
     binaries = pd.read_parquet(st.dir / BINARIES_FILE)
@@ -333,6 +495,7 @@ def fetch(cfg, staging, sess) -> dict:
     missing = [r for r in names if not st.has_part("stars", r)]
     log.info("gaia_dr4: %d of %d regions to download", len(missing), len(names))
     tmp = st.dir / "files"
+    columns = list(dict.fromkeys(COLUMNS + KEPT))
     t0, stars = time.monotonic(), 0
     try:
         for n, region in enumerate(missing, 1):
@@ -340,7 +503,7 @@ def fetch(cfg, staging, sess) -> dict:
             for rel, md5 in regions[region]:
                 dest = tmp / rel.rsplit("/", 1)[-1]
                 retry(lambda: fetch_file(cfg.gaia_dr4_url, rel, md5, dest, sess))
-                frames.append(read_raw(dest))
+                frames.append(read_columns(dest, columns, REQUIRED))
                 dest.unlink()
             raw = pd.concat(frames, ignore_index=True)
             lo, hi = region_range(region)
@@ -349,7 +512,11 @@ def fetch(cfg, staging, sess) -> dict:
             g = raw["phot_g_mean_mag"]
             raw = raw[(g >= cfg.gaia_bright_limit) & (g < cfg.gaia_mag_limit)].reset_index(drop=True)
             raw = fill_binaries(raw, binaries)
-            rows = st.write("stars", normalise(raw, clouds, cfg.min_parallax_snr), part=region)
+            df = normalise(raw, clouds, cfg.min_parallax_snr)
+            _write(kept_columns(raw, df["source_id"]), st.part_path("kept", region))
+            ap = _fetch_ap(cfg, ap_regions.get(region, []), tmp, sess)
+            _write(ap_values(ap, df["source_id"]), st.part_path("ap", region))
+            rows = st.write("stars", df, part=region)  # last: marks the region as done
             stars += rows
             left = (time.monotonic() - t0) / n * (len(missing) - n) / 3600
             log.info(
