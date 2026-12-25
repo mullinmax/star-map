@@ -1,6 +1,7 @@
 // DOM overlay: search, dock, panels (cards on desktop, bottom sheets on a phone),
 // object card, status chip, labels and the status line.
 
+import { starDetails, variableLabel } from './stardetails.js';
 import * as THREE from 'three';
 import { icon, mountIcons } from './icons.js';
 import { formatShare } from './coverage.js';
@@ -636,6 +637,7 @@ export function setupUI() {
       if (obj.absmag != null) stats.push(statCell('magnitude', obj.absmag.toFixed(2).replace('-', '−'), skyOnly ? 'as seen from Earth' : 'magnitude'));
       if (obj.teff) stats.push(statCell('temperature', `${Math.round(obj.teff).toLocaleString('en-US')} K`, isStar ? 'temperature' : 'colour'));
       if (obj.radius && isStar) stats.push(statCell('radius', `${obj.radius.toFixed(2)} R☉`, 'radius'));
+      if (isStar) stats.push(...starDetails(obj).map((d) => statCell(...d)));
       if (obj.radius && obj.layer === 'extended') stats.push(statCell('radius', formatDistance(obj.radius), 'radius'));
       const planets = (obj.planets || [])
         .map((p) => `<span class="planet-chip"${p.radius_earth ? ` title="${p.radius_earth.toPrecision(2)} Earth radii"` : ''}>${icon('planet')}${escapeHtml(p.name)}${p.a_au ? `<span>${p.a_au.toPrecision(3)} AU</span>` : ''}</span>`)
@@ -643,7 +645,7 @@ export function setupUI() {
       el.innerHTML = infoCard({
         kind: obj.source === 'solar' && isStar ? 'sun' : isStar ? 'star' : deepSkyKind(extra.kindLabel || ''),
         name: obj.name || 'Unnamed',
-        type: extra.kindLabel || '',
+        type: [extra.kindLabel, isStar && variableLabel(obj.variable)].filter(Boolean).join(' · '),
         stats,
         aliases: (obj.aliases || []).filter((a) => a !== obj.name).slice(0, 8),
         planets,

@@ -47,9 +47,14 @@ CREATE TABLE objects (
   node TEXT, i INTEGER, name TEXT, aliases TEXT, source TEXT, source_id TEXT,
   x REAL, y REAL, z REAL, ra REAL, dec REAL, dist_pc REAL, absmag REAL, teff REAL,
   radius REAL, axis_ratio REAL, kind INTEGER, system_id TEXT,
+  mass_msun REAL, age_gyr REAL, lum_lsun REAL, mh REAL, rv_kms REAL, variable TEXT,
   PRIMARY KEY (node, i)
 ) WITHOUT ROWID;
 """
+
+
+# Only Gaia DR4 gives these; other stars leave them empty.
+STAR_DETAILS = ("mass_msun", "age_gyr", "lum_lsun", "mh", "rv_kms", "variable")
 
 
 def _milky_way() -> pd.DataFrame:
@@ -233,13 +238,15 @@ def _layer_streams(cfg, layer: str):
     small = merge_small(small_frames, layer) if small_frames else normalise(pd.DataFrame(), layer)
     big_parts = _big_parts(cfg, big, layer) if big in cfg.sources else []
     if big_parts:
-        parts = (pd.read_parquet(p) for p in big_parts)
+        from .sources import gaia_dr4
+
+        dr4 = gaia_dr4.ready_dir(cfg) if layer == "stars" else None
+        parts = (gaia_dr4.read_part(p) if dr4 else pd.read_parquet(p) for p in big_parts)
         keep = "stream" if layer == "stars" else "small"
         official = None
         if layer == "stars":
-            from .sources import gaia_dr4, gaia_hip
+            from .sources import gaia_hip
 
-            dr4 = gaia_dr4.ready_dir(cfg)
             if dr4:
                 xm = pd.read_parquet(dr4 / gaia_hip.FILE)
             else:
@@ -310,6 +317,7 @@ class LayerBuilder:
                 get("name"), get("aliases"), get("source"), get("source_id"), get("x"), get("y"), get("z"),
                 get("ra"), get("dec"), get("dist_pc"), get("absmag"), get("teff"),
                 opt(cols["radius"]), opt(cols["axis_ratio"]), opt(cols["kind"]), opt(cols["system_id"]),
+                *(get(c) for c in STAR_DETAILS),
             )
         ):
             vals = [None if (isinstance(v, float) and np.isnan(v)) else v for v in row]
@@ -337,7 +345,7 @@ class LayerBuilder:
              node.subtree_min_absmag if np.isfinite(node.subtree_min_absmag) else None,
              node.hash, tiles.compress(raw)),
         )
-        con.executemany("INSERT INTO objects VALUES (" + ",".join("?" * 18) + ")", self._object_rows(node.key, df))
+        con.executemany("INSERT INTO objects VALUES (" + ",".join("?" * 24) + ")", self._object_rows(node.key, df))
 
     # ------------------------------------------------------------------ build
     def build(self) -> dict:

@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -69,7 +70,24 @@ def _raw(region="0", n=40):
         "tentative_parallax_bias": -0.05, "pmra": 0.0, "pmdec": 0.0,
         "phot_g_mean_mag": 8.0 + np.arange(n) * 0.05, "bp_rp": 0.8, "teff": 5700.0,
         "unreliable_astrometry": pd.array([False] * n, dtype="boolean"), "unused": 1.0,
+        "mh": 0.1, "radial_velocity": np.where(odd, -12.0, np.nan),
+        "phot_variable_best_class": np.where(odd, "RR", None),
     })
+
+
+def _ap(region="0", n=40):
+    """ap_xp rows for the odd stars only: FLAME values for the first half, GSP-Phot alone for the rest."""
+    ids = _raw(region, n)["source_id"].to_numpy()[1::2]
+    flame = np.arange(len(ids)) < len(ids) // 2
+    out = {"source_id": ids[::-1]}  # not in gaia_source order
+    for c, v in {"radius": 2.0, "mass": 1.5, "age": 3.0, "lum": 5.0}.items():
+        out[f"{c}_flame"] = np.where(flame, v, np.nan)[::-1]
+    for c in ("radius", "mass", "age"):
+        out[f"{c}_gspphot"] = np.full(len(ids), 9.0)
+    noise = np.random.default_rng(2).uniform(size=(len(ids) * 3000, 1))  # a big column nobody asks for
+    df = pd.DataFrame(out)
+    df["spectrum"] = list(noise.reshape(len(ids), 3000))
+    return df
 
 
 def test_bias_and_poor_or_flagged_parallaxes():
@@ -150,12 +168,12 @@ def test_hipparcos_distance_for_a_star_without_its_own():
 
 
 # ------------------------------------------------------------------ the whole changeover
-def _publish(root, regions=REGIONS):
+def _publish(root, regions=REGIONS, table="GaiaSource", rows=_raw):
     lines = ["00000000000000000000000000000000  ./_license.txt"]
     for r in regions:
-        rel = f"data/region={r}/sector_001/GaiaSource_{r}_001_001.parquet"
+        rel = f"data/region={r}/sector_001/{table}_{r}_001_001.parquet"
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        _raw(r).to_parquet(root / rel, index=False)
+        rows(r).to_parquet(root / rel, index=False)
         lines.append(f"{hashlib.md5((root / rel).read_bytes()).hexdigest()}  ./{rel}")
     (root / "_MD5SUM.txt").write_text("\n".join(lines) + "\n")
 
@@ -175,11 +193,17 @@ def _archive(self, q, maxrec=None):
                          "pmra": rng.normal(1, 0.1, 200), "pmdec": rng.normal(1, 0.1, 200)})
 
 
+asked_handler = [None]
+
+
 @pytest.fixture
 def esa(tmp_path, monkeypatch):
-    root = tmp_path / "esa"
-    root.mkdir()
+    root = tmp_path / "esa" / "main"
+    ap = tmp_path / "esa" / "ap"
+    root.mkdir(parents=True)
+    ap.mkdir()
     _publish(root)
+    _publish(ap, table="ApXp", rows=_ap)
     asked = []
 
     class Handler(SimpleHTTPRequestHandler):
@@ -188,18 +212,35 @@ def esa(tmp_path, monkeypatch):
 
         def do_GET(self):
             asked.append(self.path)
-            super().do_GET()
+            want = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
+            if not want or not Handler.ranges:
+                return super().do_GET()
+            data = Path(self.translate_path(self.path)).read_bytes()
+            a, b = want.groups()
+            start = int(a) if a else max(0, len(data) - int(b))
+            end = min(len(data), int(b) + 1) if a and b else len(data)
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end - 1}/{len(data)}")
+            self.send_header("Content-Length", str(end - start))
+            self.end_headers()
+            self.wfile.write(data[start:end])
+            Handler.sent += end - start
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(root)))
+        ranges = True
+        sent = 0
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(root.parent)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     monkeypatch.setenv("STARMAP_DATA", str(tmp_path / "data"))
     monkeypatch.setenv("STARMAP_SOURCES", "gaia")
     monkeypatch.setenv("STARMAP_GAIA_MAG_LIMIT", "21")
     monkeypatch.setenv("STARMAP_SCHEDULE_HOURS", "0")
-    monkeypatch.setenv("STARMAP_GAIA_DR4_URL", f"http://127.0.0.1:{srv.server_port}")
+    monkeypatch.setenv("STARMAP_GAIA_DR4_URL", f"http://127.0.0.1:{srv.server_port}/main")
+    monkeypatch.setenv("STARMAP_GAIA_DR4_AP_URL", f"http://127.0.0.1:{srv.server_port}/ap")
     monkeypatch.setattr(gaia_dr4.Tap, "run_async", _archive)
     monkeypatch.setattr(gaia_dr4, "retry", lambda fn: fn())
     monkeypatch.setattr(cli, "drop_privileges", lambda d: None)
+    asked_handler[0] = Handler
     yield root, asked
     srv.shutdown()
 
@@ -255,7 +296,7 @@ def test_switch_happens_once_and_only_when_complete(tmp_path, monkeypatch, esa):
     bad.write_bytes(good)
     asked.clear()
     assert cli.main(["run"]) == 0
-    assert sorted(re.findall(r"region=(.)", " ".join(asked))) == list("789AB")
+    assert sorted(re.findall(r"main/data/region=(.)", " ".join(asked))) == list("789AB")
     new = build_mod.current_build(cfg)
     names = _names(new)
     assert new != old and names and all(n.startswith("Gaia DR4") for n in names)
@@ -288,3 +329,49 @@ def test_changed_limit_uses_the_old_download_until_the_new_one_is_done(tmp_path,
     assert gaia_dr4.ready_dir(cfg) == first
     cli.fetch_all(cfg)
     assert gaia_dr4.ready_dir(cfg) != first and not first.exists()
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_star_details_reach_the_map(tmp_path, esa, ranges):
+    """Radius and the rest arrive in the object records, from a partial or a whole download."""
+    handler = asked_handler[0]
+    handler.ranges = ranges
+    cfg = Config()
+    assert "error" not in cli.fetch_all(cfg)["gaia_dr4"]
+    if ranges:
+        whole = sum(p.stat().st_size for p in (tmp_path / "esa" / "ap").rglob("*.parquet"))
+        assert 0 < handler.sent < whole / 3
+    built = build_mod.build(cfg)
+    rows = {}
+    for p in built.glob("stars/*.sqlite"):
+        con = sqlite3.connect(p)
+        con.row_factory = sqlite3.Row
+        rows |= {int(r["source_id"]): dict(r) for r in con.execute("SELECT * FROM objects")}
+        con.close()
+    lo, _ = gaia_dr4.region_range("B")
+    first, last = rows[lo + 1000], rows[lo + 39000]
+    assert (first["radius"], first["mass_msun"], first["age_gyr"], first["lum_lsun"]) == (2.0, 1.5, 3.0, 5.0)
+    # Only GSP-Phot knows this one: no luminosity is borrowed or made up.
+    assert (last["radius"], last["mass_msun"], last["age_gyr"], last["lum_lsun"]) == (9.0, 9.0, 9.0, None)
+    assert first["rv_kms"] == -12.0 and first["variable"] == "RR" and first["mh"] == pytest.approx(0.1)
+    # The direction only copy of a star without a second table row has empty details.
+    con = sqlite3.connect(next(built.glob("sky/*.sqlite")))
+    assert con.execute("SELECT count(*) FROM objects WHERE dist_pc IS NULL AND radius IS NOT NULL").fetchone()[0] == 0
+    con.close()
+    # Columns for later use are stored next to the stars, row by row.
+    kept = pd.read_parquet(gaia_dr4.ready_dir(cfg) / "kept-B.parquet")
+    stars = pd.read_parquet(gaia_dr4.ready_dir(cfg) / "stars-B.parquet")
+    assert len(kept) == len(stars) and {"pmra", "ag", "classprob_dsc_combmod_quasar"} <= set(kept.columns)
+
+
+def test_large_footer_is_read_in_full(tmp_path, esa):
+    """VO metadata can make the footer larger than the first request."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = tmp_path / "esa" / "ap" / "big.parquet"
+    table = pa.table({"source_id": [1, 2], "x": [0.5, 1.5], "y": [1, 2]})
+    pq.write_table(table.replace_schema_metadata({"vo": "x" * 200_000}), path)
+    dest = tmp_path / "got.parquet"
+    gaia_dr4.fetch_columns(Config().gaia_dr4_ap_url, "big.parquet", ["source_id", "x"], dest, cli.session())
+    assert gaia_dr4.read_columns(dest, ["source_id", "x"], {"x"})["x"].tolist() == [0.5, 1.5]
