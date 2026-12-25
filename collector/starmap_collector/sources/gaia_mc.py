@@ -55,7 +55,7 @@ RANDOM_INDEX_BELOW = 100_000_000
 
 QUERY = """
 SELECT ra, dec, pmra, pmdec
-FROM gaiadr3.gaia_source
+FROM {table}
 WHERE 1 = CONTAINS(POINT('ICRS', ra, dec), CIRCLE('ICRS', {ra0}, {dec0}, {r}))
   AND random_index < {rnd} AND phot_g_mean_mag < {g}
   AND parallax_over_error < {snr} AND pmra IS NOT NULL
@@ -108,22 +108,35 @@ def fetch(cfg, staging, sess) -> dict:
     tap = Tap(cfg.gaia_tap_url, sess, pause=cfg.gaia_pause)
     if cfg.gaia_user and cfg.gaia_password:
         tap.login(cfg.gaia_user, cfg.gaia_password)
+    out = measure(tap)
+    staging.dir.mkdir(parents=True, exist_ok=True)
+    save(staging.dir / FILE, out)
+    return {name: out[str(cid)]["stars"] for cid, (name, *_r) in CLOUDS.items()}
+
+
+def save(path, fits: dict) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(fits, indent=1))
+    tmp.replace(path)
+
+
+def measure(tap, table: str = "gaiadr3.gaia_source") -> dict:
+    """Fit both Clouds' motions from a sample of the given Gaia release."""
     out = {}
     for cid, (name, ra0, dec0, _base, inner, _dist) in CLOUDS.items():
-        q = QUERY.format(ra0=ra0, dec0=dec0, r=inner, rnd=RANDOM_INDEX_BELOW, g=INNER_G_LIMIT, snr=MAX_PLX_SNR)
+        q = QUERY.format(table=table, ra0=ra0, dec0=dec0, r=inner, rnd=RANDOM_INDEX_BELOW, g=INNER_G_LIMIT, snr=MAX_PLX_SNR)
         sample = tap.run_async(q)
         fit = fit_motion(sample, ra0, dec0, inner)
         log.info("gaia_mc: %s median motion %.3f, %.3f mas/yr from %d stars", name, *fit["median"], fit["stars"])
         out[str(cid)] = fit
-    staging.dir.mkdir(parents=True, exist_ok=True)
-    tmp = staging.dir / (FILE + ".tmp")
-    tmp.write_text(json.dumps(out, indent=1))
-    tmp.replace(staging.dir / FILE)
-    return {name: out[str(cid)]["stars"] for cid, (name, *_r) in CLOUDS.items()}
+    return out
 
 
 def load(staging) -> dict | None:
-    path = staging.dir / FILE
+    return load_file(staging.dir / FILE)
+
+
+def load_file(path) -> dict | None:
     if not path.exists():
         return None
     return {int(k): v for k, v in json.loads(path.read_text()).items()}

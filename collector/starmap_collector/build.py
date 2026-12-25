@@ -153,9 +153,10 @@ def _sky_copy(df: pd.DataFrame) -> pd.DataFrame:
 def _big_parts(cfg, source: str, layer: str) -> list[Path]:
     st = Staging(cfg.staging_dir, source)
     if source == "gaia":
-        from .sources import gaia
+        from .sources import gaia, gaia_dr4
 
-        return gaia.staged_parts(st)
+        dr4 = gaia_dr4.ready_dir(cfg)
+        return sorted(dr4.glob("stars-*.parquet")) if dr4 else gaia.staged_parts(st)
     return st.parts(layer)
 
 
@@ -236,9 +237,13 @@ def _layer_streams(cfg, layer: str):
         keep = "stream" if layer == "stars" else "small"
         official = None
         if layer == "stars":
-            from .sources import gaia_hip
+            from .sources import gaia_dr4, gaia_hip
 
-            xm = gaia_hip.load(Staging(cfg.staging_dir, "gaia_hip")) if "gaia_hip" in cfg.sources else None
+            dr4 = gaia_dr4.ready_dir(cfg)
+            if dr4:
+                xm = pd.read_parquet(dr4 / gaia_hip.FILE)
+            else:
+                xm = gaia_hip.load(Staging(cfg.staging_dir, "gaia_hip")) if "gaia_hip" in cfg.sources else None
             if xm is not None:
                 parts = (gaia_hip.apply(p, xm) for p in parts)
                 small = small.reset_index(drop=True)

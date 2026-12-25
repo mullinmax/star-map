@@ -48,13 +48,18 @@ def _chord(arcsec: float) -> float:
 
 
 def _app_mag(df: pd.DataFrame) -> np.ndarray:
-    return df["absmag"].to_numpy(np.float64) + astro.distance_modulus(df["dist_pc"].to_numpy())
+    m = df["absmag"].to_numpy(np.float64) + astro.distance_modulus(df["dist_pc"].to_numpy())
+    if "vmag" in df.columns:  # stars known by direction and brightness only
+        m = np.where(np.isfinite(m), m, df["vmag"].to_numpy(np.float64))
+    return m
 
 
 def _compatible(a: pd.DataFrame, ia, b: pd.DataFrame, ib, max_dlogd: float, max_dmag: float) -> np.ndarray:
-    da = a["dist_pc"].to_numpy()[ia]
-    db = b["dist_pc"].to_numpy()[ib]
-    ok = np.abs(np.log10(np.maximum(da, 1e-6) / np.maximum(db, 1e-6))) < max_dlogd
+    ok = np.ones(len(ia), bool)
+    if np.isfinite(max_dlogd):  # otherwise distance plays no part, known or not
+        da = a["dist_pc"].to_numpy()[ia]
+        db = b["dist_pc"].to_numpy()[ib]
+        ok = np.abs(np.log10(np.maximum(da, 1e-6) / np.maximum(db, 1e-6))) < max_dlogd
     ma = _app_mag(a)[ia]
     mb = _app_mag(b)[ib]
     ok &= ~(np.abs(ma - mb) > max_dmag)  # NaN magnitudes pass
@@ -218,7 +223,8 @@ def _inherit_distance(part: pd.DataFrame, ip: np.ndarray, small: pd.DataFrame, i
     snr = part["plx_snr"].to_numpy(np.float64)[ip]
     cloud = part["cloud"].to_numpy()[ip] if "cloud" in part.columns else np.zeros(len(ip))
     d = small["dist_pc"].to_numpy(np.float64)[isml]
-    take = (snr < min_snr) & (cloud == 0) & np.isfinite(d) & (d > 1e-3)
+    poor = (snr < min_snr) | np.isnan(part["dist_pc"].to_numpy(np.float64)[ip])
+    take = poor & (cloud == 0) & np.isfinite(d) & (d > 1e-3)
     if not take.any():
         return
     rows = ip[take]

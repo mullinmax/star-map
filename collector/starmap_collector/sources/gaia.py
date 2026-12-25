@@ -133,7 +133,9 @@ def _learn(rows: float) -> None:
     _limit["rows"] = rows if not _limit["rows"] else min(_limit["rows"], rows)
 
 
-def fetch_range(tap, a: int, b: int, bright: float, faint: float, expect: float = 0, depth: int = 0) -> pd.DataFrame:
+def fetch_range(
+    tap, a: int, b: int, bright: float, faint: float, expect: float = 0, depth: int = 0, query: str = QUERY
+) -> pd.DataFrame:
     """Query source_id range [a, b), splitting it while the answer is cut off by a row limit
     or the job runs into the archive's execution time limit."""
     lim = _limit["rows"]
@@ -141,12 +143,12 @@ def fetch_range(tap, a: int, b: int, bright: float, faint: float, expect: float 
     if pieces > 1 and b - a >= pieces and depth < 16:
         edges = np.linspace(a, b, pieces + 1).astype(np.int64)
         return pd.concat(
-            [fetch_range(tap, int(x), int(y), bright, faint, expect / pieces, depth + 1) for x, y in zip(edges[:-1], edges[1:])],
+            [fetch_range(tap, int(x), int(y), bright, faint, expect / pieces, depth + 1, query) for x, y in zip(edges[:-1], edges[1:])],
             ignore_index=True,
         )
     can_split = b - a >= 2 and depth < 16
     try:
-        raw = tap.run_async(QUERY.format(lo=a, hi=b, bright=bright, faint=faint), maxrec=MAXREC)
+        raw = tap.run_async(query.format(lo=a, hi=b, bright=bright, faint=faint), maxrec=MAXREC)
     except TapTimeout:
         if not can_split:
             raise
@@ -165,7 +167,10 @@ def fetch_range(tap, a: int, b: int, bright: float, faint: float, expect: float 
         expect = max(expect, len(raw) * 2)
     mid = (a + b) // 2
     return pd.concat(
-        [fetch_range(tap, a, mid, bright, faint, expect / 2, depth + 1), fetch_range(tap, mid, b, bright, faint, expect / 2, depth + 1)],
+        [
+            fetch_range(tap, a, mid, bright, faint, expect / 2, depth + 1, query),
+            fetch_range(tap, mid, b, bright, faint, expect / 2, depth + 1, query),
+        ],
         ignore_index=True,
     )
 
