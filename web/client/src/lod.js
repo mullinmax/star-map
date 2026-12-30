@@ -18,6 +18,11 @@
 // cube that clips only a corner of that sphere packs a full tile of stars into a sliver
 // of sky, so it reaches magnitudes deeper than its neighbours and would show as a bright
 // triangle or wedge.  `shell` is the radius of that sphere.
+//
+// The Magellanic Clouds are the same case inside the 3D layer: all stars of a Cloud share
+// its one measured distance, so they too lie on a sphere around the Sun.  `shells` lists
+// such distances.  Their stars alone are drawn down to `even`, the magnitude loaded
+// everywhere on them, while the rest of an uncut layer still draws all it has.
 
 import { decodeTile, distToBox, keyBounds } from './tiles.js';
 import { Fetcher } from './fetcher.js';
@@ -25,12 +30,14 @@ import { Fetcher } from './fetcher.js';
 const MAG_MARGIN = 0.75;
 // Tiles outside the view are fetched after the ones in it (in magnitudes of priority).
 const OUT_OF_VIEW = 2.5;
+// How far from its shell a star may sit, pc (rounding in the shader is about 0.02).
+export const SHELL_WIDTH = 0.5;
 // How fast `shown` follows its goal, in magnitudes per second.
 const SHOWN_RISE = 6;
 const SHOWN_FALL = 10;
 
 export class LayerLOD {
-  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget, cut = true, shell = 0 }) {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget, cut = true, shell = 0, shells = [] }) {
     this.name = name;
     this.meta = meta;
     this.fetcher = fetcher;
@@ -56,8 +63,11 @@ export class LayerLOD {
     // The nearest point of a cube is closer than its stars, which would overrate it.
     this.shell = shell;
     this.cut = cut; // false draws whatever is loaded, tile edges included
-    this.shown = cut ? magLimit() + MAG_MARGIN : Infinity; // faintest magnitude drawn
+    this.shells = shells; // distances from the Sun shared by many stars, pc
+    this.even = cut || shells.length ? magLimit() + MAG_MARGIN : Infinity; // loaded everywhere down to here
+    this.shown = cut ? this.even : Infinity; // faintest magnitude drawn
     this.uShown = { value: cut ? this.shown : 1e9 };
+    this.uEven = { value: Math.min(this.even, 1e9) }; // the same for stars on `shells`
     this.fresh = true; // not on screen last frame
     const root = this._node('r', meta.root_hash, meta.root_min_absmag ?? -30, meta.count);
     root.pinned = true;
@@ -69,10 +79,17 @@ export class LayerLOD {
     const { center, half } = keyBounds(key, this.meta.root_half);
     n = {
       key, hash, minAbsmag, subtreeCount, center, half,
-      state: 'new', tile: null, mesh: null, children: [], lastWanted: 0, fade: 0, priority: 0,
+      onShell: this._touchesShell(center, half), state: 'new', tile: null, mesh: null, children: [], lastWanted: 0, fade: 0, priority: 0,
     };
     this.nodes.set(key, n);
     return n;
+  }
+
+  _touchesShell(center, half) {
+    if (!this.shells.length) return false;
+    const near = distToBox([0, 0, 0], center, half) - SHELL_WIDTH;
+    const far = Math.hypot(...center.map((c) => Math.abs(c) + half)) + SHELL_WIDTH;
+    return this.shells.some((r) => r > near && r < far);
   }
 
   _score(node, cam) {
@@ -103,6 +120,8 @@ export class LayerLOD {
     // counting what is still on its way (arriving).
     let complete = limit;
     let arriving = Infinity;
+    // Which cubes matter for that: all of them, or those with stars on a shell.
+    const counts = (node) => this.cut || node.onShell;
     while (open.length) {
       let bi = 0;
       for (let i = 1; i < open.length; i++) {
@@ -116,7 +135,7 @@ export class LayerLOD {
         // Not worth fetching while the budget is spent, but it is a gap all the same.
         skipped++;
         remaining += node.subtreeCount;
-        if (mFar < complete) complete = mFar;
+        if (mFar < complete && counts(node)) complete = mFar;
         continue;
       }
       if (node.state !== 'loaded') {
@@ -125,7 +144,7 @@ export class LayerLOD {
         if (node.state === 'loading') {
           pending++;
           this.fetcher.prioritise(this.name, node.key, fetchPri);
-          if (seen && m < arriving) arriving = m;
+          if (seen && m < arriving && counts(node)) arriving = m;
         }
         missing++;
         remaining += node.subtreeCount;
@@ -137,7 +156,7 @@ export class LayerLOD {
         full = true;
         skipped++;
         remaining += node.subtreeCount;
-        if (mFar < complete) complete = mFar;
+        if (mFar < complete && counts(node)) complete = mFar;
         continue;
       }
       points += node.tile.count;
@@ -163,16 +182,17 @@ export class LayerLOD {
 
     // Tiles still loading never pull `shown` down (that would blink the whole sky while
     // flying); they only stop it rising past them, so new depth appears everywhere at once.
-    if (this.cut) {
+    if (this.cut || this.shells.length) {
       // Coming (back) on screen, draw what is there at once and let the rest catch up.
-      if (this.fresh) this.shown = limit;
-      const goal = Math.min(complete, Math.max(arriving, this.shown));
+      if (this.fresh) this.even = limit;
+      const goal = Math.min(complete, Math.max(arriving, this.even));
       const dt = Math.min(0.1, Math.max(0, (now - this.lastUpdate) / 1000));
-      if (goal > this.shown) this.shown = Math.min(goal, this.shown + SHOWN_RISE * dt);
-      else this.shown = Math.max(goal, this.shown - SHOWN_FALL * dt);
-      this.uShown.value = this.shown;
+      if (goal > this.even) this.even = Math.min(goal, this.even + SHOWN_RISE * dt);
+      else this.even = Math.max(goal, this.even - SHOWN_FALL * dt);
+      this.uEven.value = this.even;
+      if (this.cut) this.uShown.value = this.shown = this.even;
       // Loaded but not yet shown counts as still loading (for the loading bar).
-      if (!missing && !skipped && this.shown < limit - 0.01) missing = 1;
+      if (!missing && !skipped && this.even < limit - 0.01) missing = 1;
     }
     this.fresh = false;
     this.lastUpdate = now;
@@ -247,6 +267,17 @@ export class LayerLOD {
     }
   }
 
+  // 1 for each star that lies on one of the shells, or null if none does.
+  _shellMask(p) {
+    const mask = new Uint8Array(p.length / 3);
+    let any = false;
+    for (let i = 0, j = 0; i < mask.length; i++, j += 3) {
+      const r = Math.hypot(p[j], p[j + 1], p[j + 2]);
+      if (this.shells.some((s) => Math.abs(r - s) < SHELL_WIDTH)) any = mask[i] = 1;
+    }
+    return any ? mask : null;
+  }
+
   _nearestIn(node, cam, best) {
     const p = node.tile.positions;
     const cx = -cam[0], cy = -cam[1], cz = -cam[2];
@@ -266,6 +297,7 @@ export class LayerLOD {
       .then((buf) => {
         const tile = decodeTile(buf);
         node.tile = tile;
+        tile.shell = node.onShell ? this._shellMask(tile.positions) : null;
         node.children = tile.children.map((c) => this._node(node.key + c.digit, c.hash, c.minAbsmag, c.count));
         if (tile.count) {
           node.mesh = this.buildMesh(tile, this.shared, this);
@@ -344,8 +376,10 @@ export class LayerLOD {
       const t = n.tile, p = t.positions;
       const cx = -cam[0], cy = -cam[1], cz = -cam[2];
       for (let i = 0, j = 0; j < p.length; i++, j += 3) {
+        const x = p[j] + cx, y = p[j + 1] + cy, z = p[j + 2] + cz;
+        if (t.shell?.[i] && t.absmag[i] + 5 * Math.log10(Math.max(Math.hypot(x, y, z), 1e-9) / 10) > this.even) continue;
         yield {
-          node: n, i, x: p[j] + cx, y: p[j + 1] + cy, z: p[j + 2] + cz, absmag: t.absmag[i],
+          node: n, i, x, y, z, absmag: t.absmag[i],
           radius: t.radius ? t.radius[i] : 0, kind: t.kind ? t.kind[2 * i] : -1,
         };
       }

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { COMMON } from './shaders.js';
 import { splitHiLo } from './tiles.js';
+import { SHELL_WIDTH } from './lod.js';
 
 // The image of a star is the instrument's point spread function scaled by its flux:
 // a tight core, a wide power law halo (Moffat wings) and, for the very brightest,
@@ -31,6 +32,8 @@ uniform vec3 uCamHi;
 uniform vec3 uCamLo;
 uniform float uMagLimit;
 uniform float uShown;
+uniform float uEven;
+uniform vec2 uShells;
 uniform float uFloor;
 uniform float uExposure;
 uniform float uDpr;
@@ -48,6 +51,9 @@ void main() {
   vec3 p = (position - uCamHi) + (posLo - uCamLo);
   float d = length(p);
   float m = absmag + 5.0 * log10f(max(d, 1e-12) / 10.0);
+  // Stars that share one distance from the Sun (the Magellanic Clouds) are drawn to the
+  // depth loaded everywhere on them; see lod.js.
+  float shown = any(lessThan(abs(uShells - length(position)), vec2(${SHELL_WIDTH.toFixed(3)}))) ? min(uEven, uShown) : uShown;
   // (smoothstep with equal edges is undefined, and the system view's own star passes 0.)
   float fade = uFade * (uNearFade > 0.0 ? smoothstep(uNearFade * 0.3, uNearFade, d) : 1.0);
   // The exposure reference lands in the upper midtones; only brighter stars clip to white.
@@ -56,12 +62,12 @@ void main() {
   // true linear flux when it is crowded (uFloor drops) so dense fields do not wash out.
   float crowd = clamp(uFloor / 0.3, 0.0, 1.0);
   float vis = flux < 1.0 ? mix(flux, stretch(flux), crowd) : flux;
-  // Nothing fainter than what is loaded all around the camera is drawn (uShown, from the
+  // Nothing fainter than what is loaded all around the camera is drawn (shown, from the
   // LOD manager), so a tile that happens to be in memory never shows up as a block of
   // extra stars next to one that is not.
-  vis *= 1.0 - smoothstep(uShown - ${CUT_BAND}, uShown, m);
+  vis *= 1.0 - smoothstep(shown - ${CUT_BAND}, shown, m);
   // Everything within that depth stays findable, dimmer the fainter it is.
-  float inDepth = fade * (1.0 - smoothstep(uShown - ${FLOOR_BAND}, uShown, m));
+  float inDepth = fade * (1.0 - smoothstep(shown - ${FLOOR_BAND}, shown, m));
   vis = max(vis, uFloor * inDepth * mix(0.08, 0.3, smoothstep(7.0, 1.0, m - uMagLimit)));
   if (abs(absmag - uHide.w) < 0.002 && distance(p, uHide.xyz) < 0.02) vis = 0.0;
   if (vis < ${MIN_VIS}) {
@@ -117,13 +123,15 @@ void main() {
 }
 `;
 
-export function createStarMaterial(shared, uShown) {
+export function createStarMaterial(shared, lod) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uCamHi: shared.uCamHi,
       uCamLo: shared.uCamLo,
       uMagLimit: shared.uStarMagLimit,
-      uShown,
+      uShown: lod.uShown,
+      uEven: lod.uEven,
+      uShells: { value: new THREE.Vector2(lod.shells[0] ?? -1, lod.shells[1] ?? -1) },
       uFloor: shared.uFloor,
       uExposure: shared.uExposure,
       uDpr: shared.uDpr,
@@ -149,7 +157,7 @@ export function buildStarMesh(tile, shared, lod) {
   g.setAttribute('absmag', new THREE.BufferAttribute(tile.absmag, 1));
   g.setAttribute('teff', new THREE.BufferAttribute(tile.teff, 1));
   // Bounds are handled by the LOD manager; skip three's frustum test (offsets move every frame).
-  const pts = new THREE.Points(g, createStarMaterial(shared, lod.uShown));
+  const pts = new THREE.Points(g, createStarMaterial(shared, lod));
   pts.frustumCulled = false;
   pts.renderOrder = 1;
   return pts;

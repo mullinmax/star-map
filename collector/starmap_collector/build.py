@@ -168,11 +168,13 @@ def _big_parts(cfg, source: str, layer: str) -> list[Path]:
 def staging_fingerprint(cfg) -> str:
     """Hash of everything a build reads, so an unchanged input can skip the rebuild."""
     h = hashlib.sha256()
-    h.update(json.dumps([SCHEMA_VERSION, sorted(cfg.sources), cfg.node_capacity, cfg.shard_max_objects]).encode())
+    # The published Cloud member list counts once it is staged, not by being asked for:
+    # an upgrade that adds it must not rebuild before it has arrived, and then again.
+    sources = sorted(s for s in cfg.sources if s != "gaia_clouds")
+    h.update(json.dumps([SCHEMA_VERSION, sources, cfg.node_capacity, cfg.shard_max_objects]).encode())
     for src in sorted(cfg.sources):
         d = Staging(cfg.staging_dir, src).dir
-        if not d.exists():
-            continue
+        # (DR4's stars stand in for gaia's, also where DR3 was never staged or has been deleted.)
         files = _big_parts(cfg, src, "stars") if src == "gaia" else sorted(d.glob("*.parquet"))
         for p in files:
             st = p.stat()
@@ -238,10 +240,20 @@ def _layer_streams(cfg, layer: str):
     small = merge_small(small_frames, layer) if small_frames else normalise(pd.DataFrame(), layer)
     big_parts = _big_parts(cfg, big, layer) if big in cfg.sources else []
     if big_parts:
-        from .sources import gaia_dr4
+        from .sources import gaia_clouds, gaia_dr4
 
         dr4 = gaia_dr4.ready_dir(cfg) if layer == "stars" else None
-        parts = (gaia_dr4.read_part(p) if dr4 else pd.read_parquet(p) for p in big_parts)
+        members = gaia_clouds.load(Staging(cfg.staging_dir, "gaia_clouds")) if dr4 else None
+
+        def read(p: Path) -> pd.DataFrame:
+            if not dr4:
+                return pd.read_parquet(p)
+            part = gaia_dr4.read_part(p)
+            if members is not None and gaia_clouds.near_clouds(p):
+                part = gaia_clouds.apply(part, members)
+            return part
+
+        parts = (read(p) for p in big_parts)
         keep = "stream" if layer == "stars" else "small"
         official = None
         if layer == "stars":

@@ -89,7 +89,9 @@ class Config:
         # Cloud motions to label members, and the first full download can take days.
         if self.gaia_release_setting not in ("auto", "dr3", "dr4"):
             raise ValueError(f"STARMAP_GAIA_RELEASE must be auto, dr3 or dr4, not {self.gaia_release_setting!r}")
-        extras = ("gaia_hip", "gaia_mc") if self.gaia_release == "dr3" else ("gaia_hip", "gaia_mc", "gaia_dr4")
+        extras = ("gaia_hip", "gaia_mc") if self.gaia_release == "dr3" else (
+            "gaia_hip", "gaia_mc", "gaia_clouds", "gaia_dr4"
+        )
         for extra in extras:
             if "gaia" in self.sources and extra not in self.sources:
                 self.sources.insert(self.sources.index("gaia"), extra)

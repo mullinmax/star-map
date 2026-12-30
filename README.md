@@ -62,7 +62,11 @@ extended objects) is a sparse octree:
   is drawn there too. A tile holds far more stars than the ones that made it
   worth fetching, so from far outside the cubes of loaded tiles can show as
   denser patches; the loader can hide them by drawing only to the depth loaded
-  everywhere, as from Earth, but that is switched off for 3D.
+  everywhere, as from Earth, but that is switched off for 3D. The Magellanic
+  Clouds are the exception (`shells` in `lod.js`): all stars of a Cloud share one
+  distance, so they form a thin sheet that the cubes would cut into a patchwork.
+  They are drawn to one even depth, and fainter Cloud stars wait until that depth
+  has loaded across them.
 * Every loaded star within that depth is drawn, however faint; the ones too
   dim to see one by one add up to a glow. The star count on the status chip uses the same rule
   as the shader, so it counts every star drawn on screen.
@@ -138,7 +142,14 @@ From Earth view, never while flying.
 
 Magellanic Cloud stars are the exception the Bailer-Jones model gets most
 wrong (it assumes every star is in the Milky Way, which made a spike of stars
-pointing at the Clouds). Members are picked with the published selection of
+pointing at the Clouds). With DR4, members come from ESA's published list
+(`gaiadr4.lmc_smc_members`, Gaia Collaboration 2026, arXiv:2612.04025): stars with a
+membership probability above 0.01, the paper's clean samples, about 14 million in
+the LMC and 2.4 million in the SMC. A listed star goes to its Cloud's distance even
+if DR4 gives it a parallax of its own, which for the brightest members is real but
+far less certain than the Cloud's distance. The list (`gaia_clouds`) is about 16
+million short rows, fetched through the archive once; when it arrives the map is
+rebuilt once from the staged stars. Until then, and with DR3, members are picked with the published selection of
 Gaia Collaboration, Luri et al. (2021, A&A 649, A7): a cone around each Cloud,
 parallax consistent with zero, and proper motion within the 99% region of the
 Cloud's own motion, measured from a random subsample (`gaia_mc`, fetched
@@ -216,8 +227,9 @@ magnitude limit above 15 the collector moves to it by itself:
 3. When all 1,788 regions are in, it builds the DR4 map and switches to it.
 
 The DR3 files stay in `staging/gaia`. Set `STARMAP_GAIA_RELEASE` to `dr3` and restart
-to go back. Once the new map looks right, delete `staging/gaia`, `staging/gaia_hip` and
-`staging/gaia_mc` to free the space. Changing a Gaia limit downloads DR4 again, while
+to go back. Once the new map looks right, delete `staging/gaia` and `staging/gaia_mc` to
+free the space. Leave `staging/gaia_hip`: it is tiny, and removing it starts a rebuild.
+Changing a Gaia limit downloads DR4 again, while
 the map keeps using the previous download. Each star also gets its
 radius, mass, age and light output where DR4 has them, from a second table of about a
 billion stars; only the needed columns of those files are requested. Motion, dust,

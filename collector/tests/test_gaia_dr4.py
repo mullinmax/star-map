@@ -19,7 +19,7 @@ from starmap_collector.config import Config
 from starmap_collector.dedup import stream_dedup
 from starmap_collector.schema import Staging
 from starmap_collector.schema import normalise as to_schema
-from starmap_collector.sources import gaia, gaia_dr4, gaia_hip
+from starmap_collector.sources import gaia, gaia_clouds, gaia_dr4, gaia_hip, gaia_mc
 
 REGIONS = "0123456789AB"  # the coarsest possible split of the sky: one region per base pixel
 
@@ -178,8 +178,17 @@ def _publish(root, regions=REGIONS, table="GaiaSource", rows=_raw):
     (root / "_MD5SUM.txt").write_text("\n".join(lines) + "\n")
 
 
+# Two stars of region B as ESA's Cloud member list might have them: number 1 has a parallax of
+# its own (100 pc), number 2 has none worth using.
+MEMBERS = pd.DataFrame({"source_id": gaia_dr4.region_range("B")[0] + np.array([1, 2]) * 1000,
+                        "probability_lmc": [0.9, 0.2], "probability_smc": [np.nan, 0.7]})
+
+
 def _archive(self, q, maxrec=None):
     """The small archive queries."""
+    if "lmc_smc_members" in q:
+        return MEMBERS[(MEMBERS["source_id"] >= int(re.search(r"source_id >= (\d+)", q)[1]))
+                       & (MEMBERS["source_id"] < int(re.search(r"source_id < (\d+)", q)[1]))]
     if "dr3_neighbourhood" in q:
         cols = ["source_id", "hip", "angular_distance", "probable_match", "parallax", "parallax_error",
                 "tentative_parallax_bias", "unreliable_astrometry", "hip_plx", "hip_e_plx"]
@@ -239,6 +248,7 @@ def esa(tmp_path, monkeypatch):
     monkeypatch.setenv("STARMAP_GAIA_DR4_AP_URL", f"http://127.0.0.1:{srv.server_port}/ap")
     monkeypatch.setattr(gaia_dr4.Tap, "run_async", _archive)
     monkeypatch.setattr(gaia_dr4, "retry", lambda fn: fn())
+    monkeypatch.setattr(gaia_clouds, "MIN_MEMBERS", 1)
     monkeypatch.setattr(cli, "drop_privileges", lambda d: None)
     asked_handler[0] = Handler
     yield root, asked
@@ -375,3 +385,100 @@ def test_large_footer_is_read_in_full(tmp_path, esa):
     dest = tmp_path / "got.parquet"
     gaia_dr4.fetch_columns(Config().gaia_dr4_ap_url, "big.parquet", ["source_id", "x"], dest, cli.session())
     assert gaia_dr4.read_columns(dest, ["source_id", "x"], {"x"})["x"].tolist() == [0.5, 1.5]
+
+
+# ------------------------------------------------------------- published Cloud members
+def test_member_labels():
+    raw = pd.DataFrame({"source_id": [5, 6, 7, 8], "probability_lmc": [0.9, 0.3, 0.005, np.nan],
+                        "probability_smc": [np.nan, 0.6, 0.002, 0.02]})
+    got = gaia_clouds.label(raw)
+    assert got["source_id"].tolist() == [5, 6, 8] and got["cloud"].tolist() == [1, 2, 2]
+    # The list replaces the labels made while staging, both ways.
+    part = pd.DataFrame({"source_id": ["8", "9", "5"], "cloud": [0, 1, 2]})
+    assert gaia_clouds.apply(part, got)["cloud"].tolist() == [2, 0, 1]
+    assert gaia_clouds.apply(part, got.iloc[:0])["cloud"].tolist() == [0, 0, 0]
+
+
+def test_only_files_near_the_clouds_are_relabelled(tmp_path):
+    for name, dec, want in (("n", [-49.0, 80.0], False), ("s", [-49.0, -70.0], True)):
+        pd.DataFrame({"ra": 1.0, "dec": dec}).to_parquet(tmp_path / name)
+        assert gaia_clouds.near_clouds(tmp_path / name) is want
+
+
+def _distances(build):
+    out = {}
+    for p in build.glob("stars/*.sqlite"):
+        con = sqlite3.connect(p)
+        out |= dict(con.execute("SELECT source_id, dist_pc FROM objects"))
+        con.close()
+    return out
+
+
+def test_member_list_arrives_after_an_upgrade(monkeypatch, esa):
+    root, _ = esa
+
+    def south(region):  # region B reaches the Clouds
+        df = _raw(region)
+        return df.assign(dec=-70.0 + np.arange(len(df)) * 0.1) if region == "B" else df
+
+    _publish(root, rows=south)
+    fetches = []
+    fetch = gaia_clouds.fetch
+
+    def down(cfg, staging, sess):
+        fetches.append(1)
+        raise RuntimeError("archive down")
+
+    # A map from before the list was used.
+    monkeypatch.setattr(gaia_clouds, "fetch", down)
+    cfg = Config()
+    assert cli.main(["run"]) == 0
+    old = build_mod.current_build(cfg)
+    one, two = MEMBERS["source_id"].astype(str)
+    assert _distances(old)[one] == pytest.approx(100.0) and two not in _distances(old)
+
+    # Until the whole list is there, no rebuild: neither for asking nor for a part of it.
+    def half(self, q, maxrec=None):
+        if "lmc_smc_members" in q and len(list(cfg.staging_dir.glob("gaia_clouds/chunks-*/*.parquet"))) == 30:
+            raise RuntimeError("archive down")
+        return _archive(self, q)
+
+    monkeypatch.setattr(gaia_clouds, "fetch", fetch)
+    monkeypatch.setattr(gaia_dr4.Tap, "run_async", half)
+    assert cli.main(["run"]) == 0
+    assert build_mod.current_build(cfg) == old
+
+    # Then one rebuild, which downloads no stars again.
+    asked = []
+
+    def rest(self, q, maxrec=None):
+        asked.append(q)
+        return _archive(self, q)
+
+    monkeypatch.setattr(gaia_dr4.Tap, "run_async", rest)
+    assert cli.main(["run"]) == 0
+    assert len(asked) == gaia_clouds.CHUNKS - 30 and all("lmc_smc_members" in q for q in asked)
+    new = build_mod.current_build(cfg)
+    assert new != old
+    got = _distances(new)
+    # The measured parallax of a listed star no longer pulls it out of its Cloud.
+    assert got[one] == 49_590.0 and got[two] == 62_440.0
+    assert len(got) == len(_distances(old)) + 1
+    assert not list(cfg.staging_dir.glob("gaia_clouds/chunks-*"))
+    assert cli.main(["run"]) == 0 and build_mod.current_build(cfg) == new
+
+
+def test_a_short_member_list_is_refused(monkeypatch, esa):
+    monkeypatch.setattr(gaia_clouds, "MIN_MEMBERS", 3)
+    cfg = Config()
+    st = Staging(cfg.staging_dir, "gaia_clouds")
+    with pytest.raises(RuntimeError, match="only 2"):
+        gaia_clouds.fetch(cfg, st, None)
+    assert gaia_clouds.load(st) is None
+
+
+def test_viewer_knows_the_cloud_distances():
+    """The viewer finds Cloud stars by their distance from the Sun (CLOUD_DISTANCES_PC)."""
+    js = (Path(__file__).parents[2] / "web/client/src/main.js").read_text()
+    want = [int(c[5]) for c in gaia_mc.CLOUDS.values()]
+    assert json.loads(re.search(r"CLOUD_DISTANCES_PC = (\[.*?\])", js)[1]) == want
