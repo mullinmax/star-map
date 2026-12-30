@@ -227,8 +227,9 @@ magnitude limit above 15 the collector moves to it by itself:
 3. When all 1,788 regions are in, it builds the DR4 map and switches to it.
 
 The DR3 files stay in `staging/gaia`. Set `STARMAP_GAIA_RELEASE` to `dr3` and restart
-to go back. Once the new map looks right, delete `staging/gaia`, `staging/gaia_hip` and
-`staging/gaia_mc` to free the space (removing `gaia_hip`, which is tiny, starts a rebuild). Changing a Gaia limit downloads DR4 again, while
+to go back. Once the new map looks right, delete `staging/gaia` and `staging/gaia_mc` to
+free the space. Leave `staging/gaia_hip`: it is tiny, and removing it starts a rebuild.
+Changing a Gaia limit downloads DR4 again, while
 the map keeps using the previous download. Each star also gets its
 radius, mass, age and light output where DR4 has them, from a second table of about a
 billion stars; only the needed columns of those files are requested. Motion, dust,
