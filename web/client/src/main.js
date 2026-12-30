@@ -37,6 +37,8 @@ const SKY_BRIGHT_TARGET = 23000;
 const BACKGROUND_STARS = 150_000;
 // Radius of the sphere the sky layer's stars sit on (SKY_RADIUS_PC in the collector's octree.py).
 const SKY_RADIUS_PC = 10;
+// Where the collector puts the members of the LMC and SMC (CLOUDS in its gaia_mc.py).
+const CLOUD_DISTANCES_PC = [49590, 62440];
 
 async function loadMeta(status) {
   for (;;) {
@@ -125,6 +127,9 @@ async function main() {
       // Maxwell's call: always draw whatever is loaded, also where that lets the cubes of
       // loaded tiles show as denser patches.  `cut: true` hides those instead.
       cut: false,
+      // Except in the Magellanic Clouds: a thin sheet of stars at one distance, which the
+      // cubes cut into a glaring patchwork.  They are drawn to one even depth.
+      shells: CLOUD_DISTANCES_PC,
     });
   }
 
@@ -443,22 +448,23 @@ async function main() {
     const box = new THREE.Box3();
     let n = 0;
     for (const lod of starLods()) {
-      const cutoff = faintestDrawn({
-        magLimit: shared.uStarMagLimit.value, exposure: shared.uExposure.value, floor: shared.uFloor.value, shown: lod.shown,
+      const cutoffFor = (shown) => faintestDrawn({
+        magLimit: shared.uStarMagLimit.value, exposure: shared.uExposure.value, floor: shared.uFloor.value, shown,
       });
+      const cutoff = cutoffFor(lod.shown), shellCutoff = cutoffFor(lod.even);
       for (const node of lod.nodes.values()) {
         if (!node.mesh || !node.mesh.visible) continue;
         const c = node.center, h = node.half;
         box.min.set(c[0] - h - cam[0], c[1] - h - cam[1], c[2] - h - cam[2]);
         box.max.set(c[0] + h - cam[0], c[1] + h - cam[1], c[2] + h - cam[2]);
         if (!frustum.intersectsBox(box)) continue;
-        const p = node.tile.positions, mag = node.tile.absmag;
+        const p = node.tile.positions, mag = node.tile.absmag, shell = node.tile.shell;
         for (let i = 0, j = 0; i < mag.length; i++, j += 3) {
           const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
           const d2 = x * x + y * y + z * z;
           if (d2 < 1e-14) continue; // the star the camera sits at (drawn by the system view)
           const m = mag[i] + 2.5 * Math.log10(Math.max(d2, 1e-24) / 100);
-          if (m > cutoff) continue;
+          if (m > (shell?.[i] ? shellCutoff : cutoff)) continue;
           if (ground.visible && x * zen.x + y * zen.y + z * zen.z < 0) continue;
           if (!frustum.containsPoint(v.set(x, y, z))) continue;
           n++;
@@ -513,9 +519,9 @@ async function main() {
     const total = Math.max(1, sumStars((l) => l.visiblePoints));
     const stride = Math.max(1, Math.floor(total / 400_000));
     const zen = ground.material.uniforms.uZenith.value;
-    for (const node of lods.flatMap((l) => [...l.nodes.values()])) {
+    for (const [lod, node] of lods.flatMap((l) => [...l.nodes.values()].map((n) => [l, n]))) {
       if (!node.mesh || !node.mesh.visible) continue;
-      const p = node.tile.positions, mag = node.tile.absmag;
+      const p = node.tile.positions, mag = node.tile.absmag, shell = node.tile.shell;
       for (let i = 0, j = 0; i < mag.length; i += stride, j += 3 * stride) {
         const x = p[j] - cam[0], y = p[j + 1] - cam[1], z = p[j + 2] - cam[2];
         const d2 = x * x + y * y + z * z;
@@ -527,6 +533,7 @@ async function main() {
           w *= 2;
         }
         const m = mag[i] + 2.5 * Math.log10(d2 / 100);
+        if (shell?.[i] && m > lod.even) continue; // loaded but not drawn
         hist[Math.min(HIST_N - 1, Math.max(0, Math.floor((m - HIST_MIN) / HIST_STEP)))] += w;
       }
     }

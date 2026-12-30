@@ -54,7 +54,7 @@ function buildTree(n, seed = 1, stars = [], rootHalf = ROOT_HALF) {
   return { tiles, stars, meta: { root_half: rootHalf, root_hash: '', root_min_absmag: root.min, count: root.count } };
 }
 
-function makeLod(tree, { depth, budget, cut = true, shell = 0 }) {
+function makeLod(tree, { depth, budget, cut = true, shell = 0, shells = [] }) {
   const fetcher = {
     load: (layer, key) => Promise.resolve(tree.tiles.get(key).buf),
     prioritise() {},
@@ -64,7 +64,7 @@ function makeLod(tree, { depth, budget, cut = true, shell = 0 }) {
   const mesh = () => ({ visible: false, material: { uniforms: { uFade: { value: 0 } }, dispose() {} }, geometry: { dispose() {} } });
   return new LayerLOD({
     name: 'stars', meta: tree.meta, fetcher, scene: { add() {}, remove() {} }, buildMesh: mesh, shared: {},
-    magLimit: () => depth.value, sizeFactor: 6, budget, cut, shell,
+    magLimit: () => depth.value, sizeFactor: 6, budget, cut, shell, shells,
   });
 }
 
@@ -200,5 +200,37 @@ test('views from Earth show one even depth, also where a tile clips a corner of 
     assert.equal(missingBelowShown(tree, { nodes: lod.nodes, shown: lod.shown - 1e-5 }, cam), 0);
     const nextStar = Math.min(...tree.stars.filter((s) => !lod.nodes.get(keyOf(tree, s))?.mesh?.visible).map((s) => s.M));
     assert.ok(Math.min(nextStar, 9.25) - lod.shown < 0.01, `shown ${lod.shown}, next star ${nextStar}`);
+  }
+});
+
+test('a sheet of stars at one distance is drawn to one even depth, the rest of 3D uncut', async () => {
+  // A Magellanic Cloud: a cap of stars all 700 pc from the Sun, thinning outwards, next to
+  // the disc around the Sun that every tree here has.
+  const r = rng(5);
+  const cloud = Array.from({ length: 20000 }, () => {
+    const a = 0.35 * r() ** 2, b = 2 * Math.PI * r(), q = Math.sin(a);
+    return { p: [700 * Math.cos(a), 700 * q * Math.cos(b), 700 * q * Math.sin(b)], M: 12 + Math.log10(1e-5 + r()) / 0.4, cloud: true };
+  });
+  const tree = buildTree(6000, 1, cloud);
+  const cam = [600, 100, 900];
+  for (const [budget, depth] of [[1e9, 17], [6000, 20]]) {
+    const lod = makeLod(tree, { depth: { value: depth }, budget, cut: false, shells: [700] });
+    await settle(lod, cam);
+    assert.equal(lod.skipped > 0, budget === 6000);
+    assert.equal(lod.shown, Infinity); // everything else that is loaded is drawn
+    const loaded = new Set();
+    for (const n of lod.nodes.values()) {
+      if (!n.mesh?.visible) continue;
+      tree.tiles.get(n.key).stars.forEach((s, i) => {
+        loaded.add(s);
+        assert.equal(!!n.tile.shell?.[i], !!s.cloud);
+      });
+    }
+    const members = tree.stars.filter((s) => s.cloud);
+    assert.equal(members.filter((s) => appMag(s, cam) < lod.even - 1e-5 && !loaded.has(s)).length, 0);
+    const deepest = Math.max(...members.filter((s) => loaded.has(s)).map((s) => appMag(s, cam)));
+    assert.ok(deepest > lod.even + 0.5, `loaded to ${deepest}, drawn to ${lod.even}`);
+    const picked = [...lod.visibleObjects(cam)];
+    assert.ok(picked.length < loaded.size && picked.length > 0);
   }
 });
