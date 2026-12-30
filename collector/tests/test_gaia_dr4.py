@@ -482,3 +482,35 @@ def test_viewer_knows_the_cloud_distances():
     js = (Path(__file__).parents[2] / "web/client/src/main.js").read_text()
     want = [int(c[5]) for c in gaia_mc.CLOUDS.values()]
     assert json.loads(re.search(r"CLOUD_DISTANCES_PC = (\[.*?\])", js)[1]) == want
+
+
+def test_details_are_counted_in_the_log(tmp_path, esa, caplog):
+    """Counts come from the staged files; a value no star has, or a region without radii, is reported."""
+    caplog.set_level("INFO")
+    cfg = Config()
+    cli.check_dr4(cfg)
+    assert "details" not in caplog.text  # nothing to count before the download is complete
+    cli.fetch_all(cfg)
+    folder = gaia_dr4.ready_dir(cfg)
+    stars, have, bare = gaia_dr4.count_details(folder)
+    ap = pd.concat([pd.read_parquet(p) for p in folder.glob("ap-*.parquet")])
+    assert (stars, bare) == (len(ap), 0)
+    assert {c: have[c] for c in ap.columns} == ap.notna().sum().to_dict()
+    assert 0 < have["lum_lsun"] < have["radius_rsun"] < stars
+
+    before = build_mod.staging_fingerprint(cfg)
+    cli.check_dr4(cfg)
+    assert f"radius_rsun {have['radius_rsun']} (" in caplog.text
+    assert "CHECK FAILED, no star has a value for ruwe" in caplog.text  # the fake files lack it
+    assert build_mod.staging_fingerprint(cfg) == before  # looking must not start a rebuild
+    build_mod.build(cfg)
+    assert f"stars: {have['radius_rsun']} of " in caplog.text
+
+    one = folder / "ap-B.parquet"
+    pd.read_parquet(one).assign(radius_rsun=np.float32("nan")).to_parquet(one, index=False)
+    caplog.clear()
+    cli.check_dr4(cfg)
+    assert "CHECK FAILED, 1 regions have no star with a radius" in caplog.text
+    one.unlink()
+    cli.check_dr4(cfg)  # a missing file is reported, not fatal
+    assert "could not check the star details" in caplog.text

@@ -411,8 +411,11 @@ class LayerBuilder:
         top_orders: dict[str, list[np.ndarray]] = {k: [] for k in top_sel}
         shard_summary: dict[str, tuple[float, int, bytes]] = {}
         shard_rows = []
+        with_radius = 0
         for si, s in enumerate(shards):
             df = self.store.read(s)
+            if self.layer == "stars":
+                with_radius += int(df["radius_rsun"].notna().sum())
             prom = promoted.get(si, {})
             mask = np.ones(len(df), bool)
             if prom:
@@ -467,6 +470,8 @@ class LayerBuilder:
         self.index.executemany("INSERT INTO shards VALUES (?,?,?,?,?)", shard_rows)
 
         root_min, root_count, root_hash = summary["r"]
+        if self.layer == "stars":
+            log.info("stars: %d of %d in the new map have a radius", with_radius, root_count)
         meta = {
             "name": self.layer,
             "kind": self.kind,
