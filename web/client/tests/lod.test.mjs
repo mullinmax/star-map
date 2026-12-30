@@ -14,9 +14,8 @@ function rng(seed) {
 }
 
 // A small luminosity ordered octree, built the way the collector builds it.
-function buildTree(n, seed = 1) {
+function buildTree(n, seed = 1, stars = [], rootHalf = ROOT_HALF) {
   const r = rng(seed);
-  const stars = [];
   for (let i = 0; i < n; i++) {
     // A flattened blob around the origin, like the catalogue around the Sun.
     const rad = 600 * Math.sqrt(r()), th = r() * 2 * Math.PI;
@@ -26,7 +25,7 @@ function buildTree(n, seed = 1) {
   const build = (key, list) => {
     list.sort((a, b) => a.M - b.M);
     const own = list.slice(0, CAPACITY), rest = list.slice(CAPACITY);
-    const { center } = keyBounds(key, ROOT_HALF);
+    const { center } = keyBounds(key, rootHalf);
     const parts = Array.from({ length: 8 }, () => []);
     for (const s of rest) parts[(s.p[0] >= center[0] ? 1 : 0) | (s.p[1] >= center[1] ? 2 : 0) | (s.p[2] >= center[2] ? 4 : 0)].push(s);
     const buf = new ArrayBuffer(HEADER_SIZE + own.length * 32);
@@ -52,10 +51,10 @@ function buildTree(n, seed = 1) {
     return { count, min };
   };
   const root = build('r', stars);
-  return { tiles, stars, meta: { root_half: ROOT_HALF, root_hash: '', root_min_absmag: root.min, count: root.count } };
+  return { tiles, stars, meta: { root_half: rootHalf, root_hash: '', root_min_absmag: root.min, count: root.count } };
 }
 
-function makeLod(tree, { depth, budget, cut = true }) {
+function makeLod(tree, { depth, budget, cut = true, shell = 0 }) {
   const fetcher = {
     load: (layer, key) => Promise.resolve(tree.tiles.get(key).buf),
     prioritise() {},
@@ -65,8 +64,13 @@ function makeLod(tree, { depth, budget, cut = true }) {
   const mesh = () => ({ visible: false, material: { uniforms: { uFade: { value: 0 } }, dispose() {} }, geometry: { dispose() {} } });
   return new LayerLOD({
     name: 'stars', meta: tree.meta, fetcher, scene: { add() {}, remove() {} }, buildMesh: mesh, shared: {},
-    magLimit: () => depth.value, sizeFactor: 6, budget, cut,
+    magLimit: () => depth.value, sizeFactor: 6, budget, cut, shell,
   });
+}
+
+function keyOf(tree, star) {
+  for (const [key, t] of tree.tiles) if (t.stars.includes(star)) return key;
+  return null;
 }
 
 async function settle(lod, cam) {
@@ -173,4 +177,28 @@ test('a hidden layer gives most of its memory back and draws at once on return',
   lod.update(cam, 1e7 + 16);
   assert.ok(lod.shown > 0);
   assert.equal(missingBelowShown(tree, lod, cam) >= 0, true);
+});
+
+test('views from Earth show one even depth, also where a tile clips a corner of the sky', async () => {
+  // Every star on a 10 pc sphere, as in the collector's sky layer, magnitudes 0 to 12.
+  const r = rng(3);
+  const stars = Array.from({ length: 40000 }, () => {
+    const z = 2 * r() - 1, th = 2 * Math.PI * r(), q = Math.sqrt(1 - z * z);
+    return { p: [10 * q * Math.cos(th), 10 * q * Math.sin(th), 10 * z], M: 12 + Math.log10(1e-5 + r()) / 0.4 };
+  });
+  const tree = buildTree(0, 1, stars, 16);
+  const cam = [5e-6, 0, 0];
+  for (const budget of [1e9, 3000]) {
+    const lod = makeLod(tree, { depth: { value: 8.5 }, budget, shell: 10 });
+    await settle(lod, cam);
+    assert.equal(lod.skipped > 0, budget === 3000);
+    // Tiles in memory do reach very different depths...
+    const ends = [...lod.nodes.values()].filter((n) => n.mesh?.visible).map((n) => tree.tiles.get(n.key).stars.at(-1).M);
+    assert.ok(Math.max(...ends) > lod.shown + 1, `deepest ${Math.max(...ends)}, shown ${lod.shown}`);
+    // ...but the depth drawn is complete everywhere, and close to the deepest that can be.
+    // (Tile headers hold float32 magnitudes, hence the hair of slack.)
+    assert.equal(missingBelowShown(tree, { nodes: lod.nodes, shown: lod.shown - 1e-5 }, cam), 0);
+    const nextStar = Math.min(...tree.stars.filter((s) => !lod.nodes.get(keyOf(tree, s))?.mesh?.visible).map((s) => s.M));
+    assert.ok(Math.min(nextStar, 9.25) - lod.shown < 0.01, `shown ${lod.shown}, next star ${nextStar}`);
+  }
 });

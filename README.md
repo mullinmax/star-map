@@ -50,17 +50,21 @@ extended objects) is a sparse octree:
 * Views from Earth use a second index, the `sky` layer: every star, placed
   where it appears from the Sun and sorted by how bright it looks from there.
   Its root tile is the 8192 brightest stars in the sky and every level below
-  is the next brightest of its patch, so the sky downloads brightest first and
-  everything that has arrived is drawn. Stars with a measured distance are in
-  both indexes, which costs disk (the test set grew from 260 MB to 490 MB).
+  is the next brightest of its patch, so the sky downloads brightest first.
+  These views draw one even depth: down to the faintest magnitude loaded
+  everywhere in view (`cut` in `lod.js`). Without that, tiles whose cube clips
+  only a corner of the sky show as bright triangles, because their full load of
+  stars covers a sliver of sky and so reaches much fainter. Stars with a
+  measured distance are in both indexes, which costs disk (the test set grew
+  from 260 MB to 490 MB).
 * In 3D the index is sorted by true brightness and tiles are fetched in order
   of how bright their brightest star looks from the camera. Everything loaded
   is drawn there too. A tile holds far more stars than the ones that made it
   worth fetching, so from far outside the cubes of loaded tiles can show as
   denser patches; the loader can hide them by drawing only to the depth loaded
-  everywhere (`cut` in `lod.js`), which is switched off.
-* Every loaded star is drawn, however faint; the ones too dim to see one by
-  one add up to a glow. The star count on the status chip uses the same rule
+  everywhere, as from Earth, but that is switched off for 3D.
+* Every loaded star within that depth is drawn, however faint; the ones too
+  dim to see one by one add up to a glow. The star count on the status chip uses the same rule
   as the shader, so it counts every star drawn on screen.
 * Tiles are kept in the browser (IndexedDB, keyed by content hash, up to half
   the site's storage quota or 8 GB), so reloads and unchanged tiles in new builds

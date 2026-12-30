@@ -12,7 +12,12 @@
 // `shown`: the faintest apparent magnitude for which every star around the
 // camera is loaded.  Shaders draw nothing fainter, which makes the picture
 // depend on the stars alone and never on which tiles happen to be in memory.
-// Without `cut` (the viewer's choice today) everything loaded is drawn.
+// Without `cut` (the viewer's choice for 3D) everything loaded is drawn.
+//
+// The sky layer has every star on one sphere around the Sun, and needs the cut most: a
+// cube that clips only a corner of that sphere packs a full tile of stars into a sliver
+// of sky, so it reaches magnitudes deeper than its neighbours and would show as a bright
+// triangle or wedge.  `shell` is the radius of that sphere.
 
 import { decodeTile, distToBox, keyBounds } from './tiles.js';
 import { Fetcher } from './fetcher.js';
@@ -25,7 +30,7 @@ const SHOWN_RISE = 6;
 const SHOWN_FALL = 10;
 
 export class LayerLOD {
-  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget, cut = true }) {
+  constructor({ name, meta, fetcher, scene, buildMesh, shared, magLimit, maxMag = magLimit, sizeFactor, budget, cut = true, shell = 0 }) {
     this.name = name;
     this.meta = meta;
     this.fetcher = fetcher;
@@ -47,10 +52,10 @@ export class LayerLOD {
     this.remaining = 0; // objects in view that are not drawn but would be at maxMag
     this.frame = 0;
     this.lastUpdate = 0;
-    // cut = false draws whatever is loaded.  That is right for a layer sorted by apparent
-    // brightness (the sky from Earth): its tiles arrive brightest first and each one holds
-    // only stars of about the same brightness, so there are no blocks to hide.
-    this.cut = cut;
+    // Distance of every star from the camera, when they all share one (0 = they do not).
+    // The nearest point of a cube is closer than its stars, which would overrate it.
+    this.shell = shell;
+    this.cut = cut; // false draws whatever is loaded, tile edges included
     this.shown = cut ? magLimit() + MAG_MARGIN : Infinity; // faintest magnitude drawn
     this.uShown = { value: cut ? this.shown : 1e9 };
     this.fresh = true; // not on screen last frame
@@ -71,7 +76,7 @@ export class LayerLOD {
   }
 
   _score(node, cam) {
-    const d = distToBox(cam, node.center, node.half);
+    const d = this.shell || distToBox(cam, node.center, node.half);
     const m = node.minAbsmag + 5 * Math.log10(Math.max(d, 1e-9) / 10);
     const size = node.half / Math.max(d, 1e-9);
     return { d, m, size, pri: m - 3 * Math.log2(1 + size) };
@@ -147,7 +152,7 @@ export class LayerLOD {
         if (s.m < limit || s.size > this.sizeFactor) {
           child.priority = s.pri;
           // A skipped cube around the camera could hold anything; judge it from a little way off.
-          const mFar = child.minAbsmag + 5 * Math.log10(Math.max(s.d, child.half / 4, 1e-9) / 10);
+          const mFar = this.shell ? s.m : child.minAbsmag + 5 * Math.log10(Math.max(s.d, child.half / 4, 1e-9) / 10);
           open.push({ node: child, pri: s.pri, m: s.m, mFar, seen: !inView || inView(child.center, child.half) });
         } else if (s.m < maxLimit) remaining += child.subtreeCount;
       }
