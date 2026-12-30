@@ -35,6 +35,8 @@ const POINT_BUDGET = (navigator.deviceMemory ?? 4) >= 8 ? 6_000_000 : (navigator
 const SKY_BRIGHT_TARGET = 23000;
 // 3D stars kept on hand around the camera while a view from Earth draws the sky layer.
 const BACKGROUND_STARS = 150_000;
+// Radius of the sphere the sky layer's stars sit on (SKY_RADIUS_PC in the collector's octree.py).
+const SKY_RADIUS_PC = 10;
 
 async function loadMeta(status) {
   for (;;) {
@@ -132,13 +134,16 @@ async function main() {
   // star shader then draws exactly as seen from the Sun.
   // Newer builds put every star in that layer, sorted by brightness as seen from Earth
   // (skyAll).  Views from Earth then draw it alone: each tile holds exactly the next
-  // brightest stars of its patch of sky, so nothing is downloaded that cannot be drawn yet.
+  // brightest stars of its patch of sky.
   const skyAll = !!meta.layers.sky?.all_stars;
   if (meta.layers.sky) {
     layers.sky = new LayerLOD({
       name: 'sky', meta: meta.layers.sky, fetcher, scene, buildMesh: buildStarMesh, shared,
       magLimit: () => shared.uLoadLimit.value + shared.uZoomBoost.value, maxMag: () => MAX_DEPTH + shared.uZoomBoost.value, sizeFactor: 6,
-      budget: skyAll ? POINT_BUDGET : POINT_BUDGET / 2, cut: false,
+      budget: skyAll ? POINT_BUDGET : POINT_BUDGET / 2,
+      // Draw one even depth over the whole sky.  Tiles that clip just a corner of the sphere
+      // hold far fainter stars than their neighbours and showed up as bright triangles.
+      cut: true, shell: SKY_RADIUS_PC,
     });
   }
   const fromEarth = () => !!(observer || earthView);
