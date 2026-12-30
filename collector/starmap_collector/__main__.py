@@ -79,6 +79,14 @@ def fetch_all(cfg: Config, force: bool = False, on_progress=None) -> dict:
     return results
 
 
+def check_dr4(cfg: Config) -> None:
+    """Log how complete the staged DR4 star details are.  Never stops the collector."""
+    try:
+        gaia_dr4.log_details(cfg)
+    except Exception as exc:
+        log.warning("gaia_dr4: could not check the star details: %s", exc)
+
+
 def waiting_for_dr4(cfg: Config) -> bool:
     """True while DR4 downloads and there is a good map to serve meanwhile.
 
@@ -149,6 +157,7 @@ def main(argv=None) -> int:
     drop_privileges(cfg.data_dir)
     log.info("data dir %s, sources %s", cfg.data_dir, ",".join(cfg.sources))
 
+    check_dr4(cfg)
     while True:
         stale = cfg.build_every_hours > 0 and build_age_hours(cfg) >= cfg.build_every_hours
         if args.command == "run" and (stale or build_is_outdated(cfg)) and not waiting_for_dr4(cfg):
@@ -166,6 +175,8 @@ def main(argv=None) -> int:
             results = fetch_all(cfg, force=args.force, on_progress=on_progress)
         else:
             results = {}
+        if "error" not in results.get("gaia_dr4", {"error": ""}):  # just downloaded
+            check_dr4(cfg)
         if args.command == "run" and waiting_for_dr4(cfg):
             log.info("Gaia DR4 is not complete yet; the live map stays as it is until then")
         elif args.command in ("run", "build"):

@@ -441,6 +441,51 @@ def read_part(path: Path) -> pd.DataFrame:
     return pd.concat([df, kept, ap], axis=1)
 
 
+def count_details(folder: Path) -> tuple[int, dict[str, int], int]:
+    """(stars, stars having each value, regions without any radius) of a finished download.
+
+    Read from the Parquet footers alone, so it takes seconds rather than hours.  Text
+    columns are left out: they use words, not empty cells, for a missing value.
+    """
+    stars, bare = 0, 0
+    have = {c: 0 for c in [*AP_VALUES, *(k for k in KEPT if k not in _TEXT)]}
+    for path in sorted(folder.glob("stars-*.parquet")):
+        for kind in ("ap", "kept"):
+            meta = pq.read_metadata(path.with_name(path.name.replace("stars-", f"{kind}-", 1)))
+            before = have["radius_rsun"]
+            for g in range(meta.num_row_groups):
+                rg = meta.row_group(g)
+                for i in range(rg.num_columns):
+                    col = rg.column(i)
+                    if col.path_in_schema in have and col.statistics is not None:
+                        have[col.path_in_schema] += col.statistics.num_values
+            if kind == "ap":
+                stars += meta.num_rows
+                bare += meta.num_rows > 0 and have["radius_rsun"] == before
+    return stars, have, bare
+
+
+def log_details(cfg) -> None:
+    """Say in the log how many downloaded stars have a radius and the other details."""
+    folder = ready_dir(cfg)
+    if folder is None:
+        return
+    stars, have, bare = count_details(folder)
+    if not stars:
+        return
+    log.info(
+        "gaia_dr4: details of %d downloaded stars: %s", stars,
+        ", ".join(f"{name} {n} ({100 * n / stars:.1f}%)" for name, n in have.items()),
+    )
+    empty = [name for name, n in have.items() if n == 0]
+    if empty:
+        log.warning("gaia_dr4: CHECK FAILED, no star has a value for %s", ", ".join(empty))
+    if bare and "radius_rsun" not in empty:
+        log.warning("gaia_dr4: CHECK FAILED, %d regions have no star with a radius", bare)
+    if not empty and not bare:
+        log.info("gaia_dr4: star details check passed, every region has star radii")
+
+
 def _fetch_ap(cfg, files, folder: Path, sess) -> pd.DataFrame:
     """The needed ap_xp columns of one region."""
     frames = [pd.DataFrame({c: pd.Series(dtype="int64" if c == "source_id" else "float32") for c in AP_COLUMNS})]
